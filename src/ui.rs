@@ -112,6 +112,7 @@ struct Ui {
     queue_list: gtk::ListBox,
     thumbs: RefCell<HashMap<PathBuf, Option<gdk::Texture>>>,
     thumbs_loading: RefCell<HashSet<PathBuf>>,
+    thumb_waiters: RefCell<HashMap<PathBuf, Vec<glib::WeakRef<gtk::Image>>>>,
 }
 
 pub fn build_window(app: &adw::Application) {
@@ -379,6 +380,7 @@ pub fn build_window(app: &adw::Application) {
         queue_list,
         thumbs: RefCell::default(),
         thumbs_loading: RefCell::default(),
+        thumb_waiters: RefCell::default(),
     });
 
     list.set_factory(Some(&row_factory(&ui)));
@@ -829,15 +831,7 @@ fn row_factory(ui: &Rc<Ui>) -> gtk::SignalListItemFactory {
         set_label(&album, &track.album);
         set_label(&duration, &library::format_time(track.duration_secs));
 
-        let cover = cover.downcast::<gtk::Image>().unwrap();
-        let cached = ui.thumbs.borrow().get(&track.path).cloned();
-        match cached {
-            Some(texture) => set_cover(&cover, texture.as_ref()),
-            None => {
-                set_cover(&cover, None);
-                request_thumb(&ui, &obj, track.path.clone());
-            }
-        }
+        show_thumb(&ui, cover.downcast_ref().unwrap(), track.path.clone());
     });
     factory
 }
@@ -847,38 +841,55 @@ fn set_label(widget: &gtk::Widget, text: &str) {
 }
 
 /// Carga la miniatura en segundo plano y vuelve a pintar la fila al acabar.
-fn request_thumb(ui: &Rc<Ui>, obj: &glib::BoxedAnyObject, path: PathBuf) {
+/// Pone la miniatura de `path` en `image` (fila de la lista). Si aún no
+/// está cargada, la pide y la pondrá al llegar si la fila sigue mostrando
+/// esa canción (las filas se reciclan al desplazarse).
+fn show_thumb(ui: &Rc<Ui>, image: &gtk::Image, path: PathBuf) {
+    image.set_widget_name(&path.to_string_lossy());
+    let cached = ui.thumbs.borrow().get(&path).cloned();
+    match cached {
+        Some(texture) => set_cover(image, texture.as_ref()),
+        None => {
+            set_cover(image, None);
+            ui.thumb_waiters
+                .borrow_mut()
+                .entry(path.clone())
+                .or_default()
+                .push(image.downgrade());
+            request_thumb(ui, path);
+        }
+    }
+}
+
+/// Carga la miniatura en segundo plano.
+fn request_thumb(ui: &Rc<Ui>, path: PathBuf) {
     if !ui.thumbs_loading.borrow_mut().insert(path.clone()) {
         return;
     }
     let size = THUMB * ui.window.scale_factor();
     let ui = ui.clone();
-    let obj = obj.clone();
     glib::spawn_future_local(async move {
         let p = path.clone();
-        let texture = gio::spawn_blocking(move || covers::load(&p, size))
+        let texture = gio::spawn_blocking(move || covers::load_thumb(&p, size))
             .await
             .ok()
             .flatten();
         ui.thumbs_loading.borrow_mut().remove(&path);
-        ui.thumbs.borrow_mut().insert(path.clone(), texture);
-        // Vuelve a enlazar las filas (canción y su grupo) para que la muestren.
-        if let Some(position) = ui.store.find(&obj) {
-            ui.store.items_changed(position, 1, 1);
-            let group = (0..ui.groups_store.n_items()).find(|&i| {
-                ui.groups_store
-                    .item(i)
-                    .and_downcast::<glib::BoxedAnyObject>()
-                    .is_some_and(|g| g.borrow::<Group>().first == position as usize)
-            });
-            if let Some(i) = group {
-                ui.groups_store.items_changed(i, 1, 1);
+        let name = path.to_string_lossy();
+        let waiters = ui
+            .thumb_waiters
+            .borrow_mut()
+            .remove(&path)
+            .unwrap_or_default();
+        for image in waiters.iter().filter_map(|w| w.upgrade()) {
+            if image.widget_name().as_str() == name {
+                set_cover(&image, texture.as_ref());
             }
         }
         if current_path(&ui).as_ref() == Some(&path) {
-            let thumbs = ui.thumbs.borrow();
-            set_cover(&ui.bar.cover, thumbs.get(&path).and_then(Option::as_ref));
+            set_cover(&ui.bar.cover, texture.as_ref());
         }
+        ui.thumbs.borrow_mut().insert(path, texture);
     });
 }
 
@@ -1565,14 +1576,7 @@ fn group_factory(ui: &Rc<Ui>) -> gtk::SignalListItemFactory {
             return;
         };
         let path = first.borrow::<Track>().path.clone();
-        let cached = ui.thumbs.borrow().get(&path).cloned();
-        match cached {
-            Some(texture) => set_cover(&cover, texture.as_ref()),
-            None => {
-                set_cover(&cover, None);
-                request_thumb(&ui, &first, path);
-            }
-        }
+        show_thumb(&ui, &cover, path);
     });
     factory
 }

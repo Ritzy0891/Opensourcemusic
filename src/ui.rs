@@ -15,6 +15,7 @@ struct Ui {
     current: Cell<Option<usize>>,
     playing: Cell<bool>,
     stack: gtk::Stack,
+    empty: adw::StatusPage,
     store: gio::ListStore,
     title: gtk::Label,
     artist: gtk::Label,
@@ -40,7 +41,6 @@ pub fn build_window(app: &adw::Application) {
     let empty = adw::StatusPage::builder()
         .icon_name("folder-music-symbolic")
         .title("No hay canciones")
-        .description(format!("Añade música a {}", library::music_dir().display()))
         .build();
     let loading = gtk::Spinner::builder()
         .spinning(true)
@@ -52,11 +52,14 @@ pub fn build_window(app: &adw::Application) {
     stack.add_named(&empty, Some("empty"));
     stack.add_named(&scrolled, Some("list"));
 
-    let (bar, ui) = player_bar(store, stack.clone());
+    let (bar, ui) = player_bar(store, stack.clone(), empty);
 
     let toolbar = adw::ToolbarView::new();
     let header = adw::HeaderBar::new();
     header.set_title_widget(Some(&gtk::Label::new(None)));
+    let folder_button = gtk::Button::from_icon_name("folder-music-symbolic");
+    folder_button.set_tooltip_text(Some("Elegir carpeta de música"));
+    header.pack_end(&folder_button);
     toolbar.add_top_bar(&header);
     toolbar.set_content(Some(&stack));
     toolbar.add_bottom_bar(&bar);
@@ -74,6 +77,10 @@ pub fn build_window(app: &adw::Application) {
     let ui_clone = ui.clone();
     list.connect_activate(move |_, pos| play_index(&ui_clone, pos as usize));
 
+    let u = ui.clone();
+    let win = window.clone();
+    folder_button.connect_clicked(move |_| choose_folder(&u, &win));
+
     load_library(ui);
     window.present();
 }
@@ -82,6 +89,9 @@ pub fn build_window(app: &adw::Application) {
 fn load_library(ui: Rc<Ui>) {
     glib::spawn_future_local(async move {
         let dir = library::music_dir();
+        ui.empty
+            .set_description(Some(&format!("Añade música a {}", dir.display())));
+        ui.stack.set_visible_child_name("loading");
         let tracks = gio::spawn_blocking(move || library::scan(&dir))
             .await
             .unwrap_or_default();
@@ -89,7 +99,28 @@ fn load_library(ui: Rc<Ui>) {
         ui.stack
             .set_visible_child_name(if tracks.is_empty() { "empty" } else { "list" });
         let items: Vec<_> = tracks.into_iter().map(glib::BoxedAnyObject::new).collect();
-        ui.store.extend_from_slice(&items);
+        ui.store.splice(0, ui.store.n_items(), &items);
+    });
+}
+
+fn choose_folder(ui: &Rc<Ui>, window: &adw::ApplicationWindow) {
+    let dialog = gtk::FileDialog::builder()
+        .title("Elegir carpeta de música")
+        .initial_folder(&gio::File::for_path(library::music_dir()))
+        .build();
+    let ui = ui.clone();
+    dialog.select_folder(Some(window), gio::Cancellable::NONE, move |res| {
+        let Some(dir) = res.ok().and_then(|f| f.path()) else {
+            return;
+        };
+        if let Err(err) = library::set_music_dir(&dir) {
+            eprintln!("No se pudo guardar la carpeta: {err}");
+        }
+        ui.player.stop();
+        ui.current.set(None);
+        ui.title.set_label("");
+        ui.artist.set_label("");
+        load_library(ui.clone());
     });
 }
 
@@ -158,7 +189,11 @@ fn set_label(widget: &gtk::Widget, text: &str) {
     widget.downcast_ref::<gtk::Label>().unwrap().set_label(text);
 }
 
-fn player_bar(store: gio::ListStore, stack: gtk::Stack) -> (gtk::Box, Rc<Ui>) {
+fn player_bar(
+    store: gio::ListStore,
+    stack: gtk::Stack,
+    empty: adw::StatusPage,
+) -> (gtk::Box, Rc<Ui>) {
     let button = |icon: &str, tooltip: &str| {
         let b = gtk::Button::from_icon_name(icon);
         b.set_tooltip_text(Some(tooltip));
@@ -219,6 +254,7 @@ fn player_bar(store: gio::ListStore, stack: gtk::Stack) -> (gtk::Box, Rc<Ui>) {
         current: Cell::new(None),
         playing: Cell::new(false),
         stack,
+        empty,
         store,
         title,
         artist,

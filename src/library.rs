@@ -18,10 +18,30 @@ pub struct Track {
     pub duration_secs: u64,
 }
 
-/// Carpeta de música del usuario según XDG (p. ej. ~/Música), o ~/Music.
+/// Archivo de texto con la carpeta elegida por el usuario.
+fn config_file() -> PathBuf {
+    glib::user_config_dir()
+        .join("opensourcemusic")
+        .join("music-dir")
+}
+
+/// Carpeta elegida por el usuario o, si no hay ninguna, la carpeta de
+/// música XDG (p. ej. ~/Música), o ~/Music.
 pub fn music_dir() -> PathBuf {
-    glib::user_special_dir(glib::UserDirectory::Music)
+    std::fs::read_to_string(config_file())
+        .ok()
+        .map(|s| PathBuf::from(s.trim_end_matches('\n')))
+        .filter(|p| p.is_dir())
+        .or_else(|| glib::user_special_dir(glib::UserDirectory::Music))
         .unwrap_or_else(|| glib::home_dir().join("Music"))
+}
+
+pub fn set_music_dir(dir: &Path) -> std::io::Result<()> {
+    let file = config_file();
+    if let Some(parent) = file.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    std::fs::write(file, dir.as_os_str().as_encoded_bytes())
 }
 
 /// Recorre `dir` y devuelve las canciones ordenadas por artista, álbum y pista.

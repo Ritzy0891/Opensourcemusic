@@ -70,6 +70,10 @@ impl Player {
         self.play.pause();
     }
 
+    pub fn stop(&self) {
+        self.play.stop();
+    }
+
     pub fn seek_secs(&self, secs: f64) {
         self.play.seek(ClockTime::from_seconds_f64(secs.max(0.0)));
     }

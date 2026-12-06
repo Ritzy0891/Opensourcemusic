@@ -7,7 +7,7 @@ description = "Reproductor de música local, minimalista y ligero, para GNOME"
 repository = "https://github.com/Ritzy0891/Opensourcemusic"
 
 [dependencies]
-gtk = { package = "gtk4", version = "0.11" }
+gtk = { package = "gtk4", version = "0.11", features = ["v4_14"] }
 adw = { package = "libadwaita", version = "0.9", features = ["v1_5"] }
 gst = { package = "gstreamer", version = "0.25" }
 gst-play = { package = "gstreamer-play", version = "0.25" }

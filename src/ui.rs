@@ -36,18 +36,13 @@ const CSS: &str = "
 .lyric.current { opacity: 1; font-weight: 700; color: var(--accent-color); }
 .queue-row.current { font-weight: 700; color: var(--accent-color); }
 .karaoke-current { color: var(--accent-color); }
-.swatch { min-width: 26px; min-height: 26px; padding: 0; border-radius: 999px; box-shadow: inset 0 0 0 1px alpha(currentColor, 0.15); }
+.swatch { min-width: 28px; min-height: 28px; padding: 0; border-radius: 999px; box-shadow: inset 0 0 0 1px rgba(0,0,0,0.15); }
 .swatch:checked { outline: 2px solid var(--window-fg-color); outline-offset: 2px; }
 .swatch.mono { background: linear-gradient(135deg, #ffffff 50%, #1c1c1c 50%); }
-.swatch.rosa { background: #e0609a; }
-.swatch.morado { background: #9141ac; }
-.swatch.azul { background: #3584e4; }
-.swatch.verde { background: #3a944a; }
-.swatch.naranja { background: #ed5b00; }
-.swatch.sistema { background: conic-gradient(#e62d42, #c88800, #3a944a, #2190a4, #3584e4, #9141ac, #d56199, #e62d42); }
-.rank { min-width: 2em; }
-.karaoke-current { font-size: 3em; font-weight: 800; }
-.karaoke-side { font-size: 1.6em; opacity: 0.4; }
+.swatch.rosa { background: linear-gradient(135deg, #fdeef4 50%, #d6336c 50%); }
+.swatch.morado { background: linear-gradient(135deg, #f3eefc 50%, #7e4bc4 50%); }
+.swatch.azul { background: linear-gradient(135deg, #edf4fd 50%, #2f6fd1 50%); }
+.swatch.verde { background: linear-gradient(135deg, #edf7f0 50%, #2f8a46 50%); }
 ";
 
 /// Controles de reproducción. Hay dos juegos: la barra inferior y la hoja.
@@ -1745,7 +1740,7 @@ fn appearance_section() -> gtk::Box {
     let swatches = gtk::Box::new(gtk::Orientation::Horizontal, 8);
     swatches.set_halign(gtk::Align::Center);
     let mut first: Option<gtk::ToggleButton> = None;
-    for &(id, name, _) in theme::ACCENTS {
+    for &(id, name, _, _) in theme::THEMES {
         let b = gtk::ToggleButton::builder()
             .tooltip_text(name)
             .css_classes(["swatch", id])

@@ -7,15 +7,113 @@ use std::path::PathBuf;
 
 use gtk::{gdk, glib};
 
-/// (id guardado, nombre, color de acento). `None` = el acento del sistema.
-pub const ACCENTS: &[(&str, &str, Option<&str>)] = &[
-    ("mono", "Blanco y negro", None),
-    ("rosa", "Rosa", Some("#e0609a")),
-    ("morado", "Morado", Some("#9141ac")),
-    ("azul", "Azul", Some("#3584e4")),
-    ("verde", "Verde", Some("#3a944a")),
-    ("naranja", "Naranja", Some("#ed5b00")),
-    ("sistema", "Color de GNOME", None),
+/// Colores de un tema en un modo (claro u oscuro).
+pub struct Palette {
+    /// Fondo de la ventana, listas y barra superior.
+    pub bg: &'static str,
+    /// Superficies: barra inferior, hoja «Reproduciendo ahora», menús.
+    pub surface: &'static str,
+    /// Texto.
+    pub fg: &'static str,
+    /// Acento: botón de reproducir, barra de progreso, línea actual.
+    pub accent: &'static str,
+    /// Texto sobre el acento.
+    pub on_accent: &'static str,
+}
+
+/// Temas fijos: (id guardado, nombre, claro, oscuro). El primero es el de
+/// por defecto. Cada uno tiñe toda la ventana, no solo el acento.
+pub const THEMES: &[(&str, &str, Palette, Palette)] = &[
+    (
+        "mono",
+        "Blanco",
+        Palette {
+            bg: "#ffffff",
+            surface: "#f5f5f5",
+            fg: "#1c1c1c",
+            accent: "#1c1c1c",
+            on_accent: "#ffffff",
+        },
+        Palette {
+            bg: "#1c1c1c",
+            surface: "#262626",
+            fg: "#f2f2f2",
+            accent: "#f2f2f2",
+            on_accent: "#1c1c1c",
+        },
+    ),
+    (
+        "rosa",
+        "Rosa",
+        Palette {
+            bg: "#fdeef4",
+            surface: "#f9dce8",
+            fg: "#3d1a28",
+            accent: "#d6336c",
+            on_accent: "#ffffff",
+        },
+        Palette {
+            bg: "#2a1820",
+            surface: "#3a2230",
+            fg: "#fbe4ee",
+            accent: "#f06ba0",
+            on_accent: "#2a1820",
+        },
+    ),
+    (
+        "morado",
+        "Lavanda",
+        Palette {
+            bg: "#f3eefc",
+            surface: "#e7dcf8",
+            fg: "#2a1a40",
+            accent: "#7e4bc4",
+            on_accent: "#ffffff",
+        },
+        Palette {
+            bg: "#211a2e",
+            surface: "#2e2442",
+            fg: "#ece4fa",
+            accent: "#b08af0",
+            on_accent: "#211a2e",
+        },
+    ),
+    (
+        "azul",
+        "Azul",
+        Palette {
+            bg: "#edf4fd",
+            surface: "#dbe8fb",
+            fg: "#14273f",
+            accent: "#2f6fd1",
+            on_accent: "#ffffff",
+        },
+        Palette {
+            bg: "#16202e",
+            surface: "#1f2d40",
+            fg: "#e2ecfa",
+            accent: "#6aa6f5",
+            on_accent: "#16202e",
+        },
+    ),
+    (
+        "verde",
+        "Menta",
+        Palette {
+            bg: "#edf7f0",
+            surface: "#dbefe1",
+            fg: "#16301d",
+            accent: "#2f8a46",
+            on_accent: "#ffffff",
+        },
+        Palette {
+            bg: "#17241b",
+            surface: "#203326",
+            fg: "#e1f3e6",
+            accent: "#66c784",
+            on_accent: "#17241b",
+        },
+    ),
 ];
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -63,7 +161,7 @@ impl Theme {
         let mut t = Theme::default();
         for line in text.lines() {
             match line.split_once('=') {
-                Some(("accent", v)) if ACCENTS.iter().any(|a| a.0 == v.trim()) => {
+                Some(("accent", v)) if THEMES.iter().any(|t| t.0 == v.trim()) => {
                     t.accent = v.trim().into()
                 }
                 Some(("scheme", v)) => t.scheme = Scheme::from_id(v.trim()),
@@ -79,40 +177,32 @@ impl Theme {
 
     /// CSS para este tema. `dark`: si el modo oscuro está activo ahora.
     pub fn css(&self, dark: bool) -> String {
-        let mut css = String::new();
-        // Base blanca (o casi negra) y sin sombras de color.
-        let (bg, side) = match (dark, self.accent.as_str()) {
-            (false, "rosa") => ("#fffafc", "#fdf1f6"),
-            (false, _) => ("#ffffff", "#fafafa"),
-            (true, "rosa") => ("#1f1a1d", "#262024"),
-            (true, _) => ("#1c1c1c", "#222222"),
-        };
-        css.push_str(&format!(
-            ":root {{ --window-bg-color: {bg}; --view-bg-color: {bg}; \
-             --headerbar-bg-color: {bg}; --sheet-bg-color: {bg}; \
-             --dialog-bg-color: {bg}; --popover-bg-color: {bg}; \
-             --sidebar-bg-color: {side}; --headerbar-shade-color: transparent; }}\n"
-        ));
-        match self.accent.as_str() {
-            "sistema" => {}
-            "mono" => css.push_str(
-                ":root { --accent-bg-color: var(--window-fg-color); \
-                 --accent-color: var(--window-fg-color); \
-                 --accent-fg-color: var(--window-bg-color); }\n",
-            ),
-            id => {
-                let color = ACCENTS
-                    .iter()
-                    .find(|a| a.0 == id)
-                    .and_then(|a| a.2)
-                    .unwrap_or("#e0609a");
-                // --accent-color (texto) lo deriva libadwaita del fondo.
-                css.push_str(&format!(
-                    ":root {{ --accent-bg-color: {color}; --accent-fg-color: #ffffff; }}\n"
-                ));
-            }
-        }
-        css
+        let theme = THEMES
+            .iter()
+            .find(|t| t.0 == self.accent)
+            .unwrap_or(&THEMES[0]);
+        let Palette {
+            bg,
+            surface,
+            fg,
+            accent,
+            on_accent,
+        } = if dark { &theme.3 } else { &theme.2 };
+        format!(
+            ":root {{\n\
+             --window-bg-color: {bg}; --window-fg-color: {fg};\n\
+             --view-bg-color: {bg}; --view-fg-color: {fg};\n\
+             --headerbar-bg-color: {bg}; --headerbar-fg-color: {fg};\n\
+             --headerbar-backdrop-color: {bg}; --headerbar-shade-color: transparent;\n\
+             --sidebar-bg-color: {bg}; --sidebar-fg-color: {fg};\n\
+             --sheet-bg-color: {surface}; --sheet-fg-color: {fg};\n\
+             --dialog-bg-color: {surface}; --dialog-fg-color: {fg};\n\
+             --popover-bg-color: {surface}; --popover-fg-color: {fg};\n\
+             --card-bg-color: {surface}; --card-fg-color: {fg};\n\
+             --accent-bg-color: {accent}; --accent-fg-color: {on_accent};\n\
+             --accent-color: {accent};\n\
+             }}\n"
+        )
     }
 }
 
@@ -205,14 +295,19 @@ mod tests {
     }
 
     #[test]
-    fn css_per_accent() {
+    fn css_per_theme() {
         let mut t = Theme::default();
-        assert!(t.css(false).contains("#ffffff"));
-        assert!(t.css(false).contains("var(--window-fg-color)"));
+        assert!(t.css(false).contains("--window-bg-color: #ffffff"));
         t.accent = "rosa".into();
-        assert!(t.css(false).contains("#e0609a"));
-        assert!(t.css(true).contains("#1f1a1d"));
+        assert!(t.css(false).contains("--window-bg-color: #fdeef4"));
+        assert!(t.css(true).contains("--window-bg-color: #2a1820"));
         t.accent = "sistema".into();
-        assert!(!t.css(false).contains("--accent-bg-color"));
+        assert!(t.css(false).contains("#ffffff"));
+    }
+
+    #[test]
+    fn old_values_fall_back() {
+        assert_eq!(Theme::parse("accent=sistema\n").accent, "mono");
+        assert_eq!(Theme::parse("accent=naranja\n").accent, "mono");
     }
 }

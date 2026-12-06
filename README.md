@@ -2,12 +2,12 @@
 
 Reproductor de música local, minimalista y ligero, para GNOME. Escrito en Rust con GTK4/libadwaita y GStreamer.
 
-> Estado: esqueleto inicial. Lee `~/Música` (tu carpeta de música XDG), muestra la lista de canciones y reproduce con play/pausa, anterior/siguiente y barra de posición.
+> Estado: primeras iteraciones. Lista de canciones con carátulas, reproducción, vista «Reproduciendo ahora» con letra `.lrc` sincronizada (clic en una línea para saltar). La carpeta de música se elige con el botón de la barra superior.
 
 ## Requisitos
 
 - Rust estable reciente (instálalo con [rustup](https://rustup.rs)).
-- GTK ≥ 4.14, libadwaita ≥ 1.5, GStreamer ≥ 1.22.
+- GTK ≥ 4.14, libadwaita ≥ 1.6 (Fedora 41+, Ubuntu 25.04+, Arch), GStreamer ≥ 1.22.
 
 ### Fedora
 
@@ -45,14 +45,16 @@ src/
   main.rs      arranque de GStreamer y la aplicación
   library.rs   escaneo de la carpeta de música y metadatos (lofty)
   player.rs    envoltorio de GstPlay, solo audio
-  ui.rs        ventana: lista de canciones y barra de reproducción
+  covers.rs    carátulas incrustadas o de la carpeta, escaladas
+  lyrics.rs    lectura de letras LRC
+  ui.rs        ventana, barra inferior y hoja «Reproduciendo ahora»
 ```
 
 ## Próximos pasos
 
-- Caché JSON de la biblioteca y carátulas embebidas.
-- Pestañas Canciones / Álbumes / Artistas / Top y vista «Reproduciendo ahora».
-- Letras `.lrc` sincronizadas (también por palabra) y modo karaoke.
+- Caché JSON de la biblioteca.
+- Pestañas Canciones / Álbumes / Artistas / Top y panel de cola.
+- Karaoke por palabra (enhanced LRC) a pantalla completa.
 - Cola, atajos de teclado, MPRIS y recordar el estado.
 - Conteo local de reproducciones.
 

@@ -1,13 +1,45 @@
-//! Ventana principal: lista de canciones + barra de reproducción inferior.
+//! Ventana principal: lista de canciones, barra inferior y la hoja
+//! «Reproduciendo ahora» (carátula grande + letra sincronizada).
 
 use std::cell::{Cell, RefCell};
+use std::collections::{HashMap, HashSet};
+use std::path::PathBuf;
 use std::rc::Rc;
 
 use adw::prelude::*;
-use gtk::{gio, glib};
+use gtk::{gdk, gio, glib, graphene};
 
+use crate::covers;
 use crate::library::{self, Track};
+use crate::lyrics::{self, Line};
 use crate::player::{Event, Player};
+
+/// Tamaño lógico de las miniaturas (lista y barra) y de la carátula grande.
+const THUMB: i32 = 40;
+const BIG: i32 = 320;
+
+const CSS: &str = "
+:root { --accent-bg-color: var(--window-fg-color); --accent-color: var(--window-fg-color); }
+.cover { border-radius: 6px; }
+.big-cover { border-radius: 12px; }
+.lyrics, .lyrics > row { background: none; }
+.lyrics > row { padding: 6px 12px; border-radius: 8px; }
+.lyric { font-size: 1.25em; opacity: 0.4; transition: opacity 200ms; }
+.lyric.current { opacity: 1; font-weight: 700; }
+";
+
+/// Controles de reproducción. Hay dos juegos: la barra inferior y la hoja.
+struct Controls {
+    cover: gtk::Image,
+    title: gtk::Label,
+    artist: gtk::Label,
+    prev: gtk::Button,
+    play: gtk::Button,
+    next: gtk::Button,
+    seek: gtk::Scale,
+    position: gtk::Label,
+    duration: gtk::Label,
+}
 
 struct Ui {
     player: Player,
@@ -16,24 +48,28 @@ struct Ui {
     playing: Cell<bool>,
     /// Momento (µs monotónicos) del último seek aún sin confirmar.
     seek_pending: Cell<Option<i64>>,
+    window: adw::ApplicationWindow,
     stack: gtk::Stack,
     empty: adw::StatusPage,
     store: gio::ListStore,
-    title: gtk::Label,
-    artist: gtk::Label,
-    play_button: gtk::Button,
-    seek: gtk::Scale,
-    position: gtk::Label,
-    duration: gtk::Label,
+    bar: Controls,
+    full: Controls,
+    lyrics_list: gtk::ListBox,
+    lyrics_scroll: gtk::ScrolledWindow,
+    lyrics: RefCell<Vec<Line>>,
+    lyric_index: Cell<Option<usize>>,
+    thumbs: RefCell<HashMap<PathBuf, Option<gdk::Texture>>>,
+    thumbs_loading: RefCell<HashSet<PathBuf>>,
 }
 
 pub fn build_window(app: &adw::Application) {
+    load_css();
+
     let store = gio::ListStore::new::<glib::BoxedAnyObject>();
     let selection = gtk::NoSelection::new(Some(store.clone()));
-    let list = gtk::ListView::new(Some(selection), Some(row_factory()));
+    let list = gtk::ListView::new(Some(selection), None::<gtk::ListItemFactory>);
     list.set_single_click_activate(true);
     list.add_css_class("navigation-sidebar");
-
     let scrolled = gtk::ScrolledWindow::builder()
         .hscrollbar_policy(gtk::PolicyType::Never)
         .child(&list)
@@ -48,43 +84,271 @@ pub fn build_window(app: &adw::Application) {
         .spinning(true)
         .halign(gtk::Align::Center)
         .build();
-
     let stack = gtk::Stack::new();
     stack.add_named(&loading, Some("loading"));
     stack.add_named(&empty, Some("empty"));
     stack.add_named(&scrolled, Some("list"));
 
-    let (bar, ui) = player_bar(store, stack.clone(), empty);
-
-    let toolbar = adw::ToolbarView::new();
-    let header = adw::HeaderBar::new();
-    header.set_title_widget(Some(&gtk::Label::new(None)));
     let folder_button = gtk::Button::from_icon_name("folder-music-symbolic");
     folder_button.set_tooltip_text(Some("Elegir carpeta de música"));
+    let header = adw::HeaderBar::new();
+    header.set_title_widget(Some(&gtk::Label::new(None)));
     header.pack_end(&folder_button);
+    let toolbar = adw::ToolbarView::new();
     toolbar.add_top_bar(&header);
     toolbar.set_content(Some(&stack));
-    toolbar.add_bottom_bar(&bar);
+
+    let (bar, bar_widget) = Controls::compact();
+    let (full, full_widget) = Controls::full();
+
+    let lyrics_list = gtk::ListBox::new();
+    lyrics_list.add_css_class("lyrics");
+    lyrics_list.set_selection_mode(gtk::SelectionMode::None);
+    lyrics_list.set_activate_on_single_click(true);
+    lyrics_list.set_placeholder(Some(&dim_label("Sin letra")));
+    let lyrics_scroll = gtk::ScrolledWindow::builder()
+        .hscrollbar_policy(gtk::PolicyType::Never)
+        .child(&lyrics_list)
+        .hexpand(true)
+        .vexpand(true)
+        .build();
+
+    let sheet_content = gtk::Box::new(gtk::Orientation::Horizontal, 32);
+    sheet_content.set_margin_top(24);
+    sheet_content.set_margin_bottom(24);
+    sheet_content.set_margin_start(32);
+    sheet_content.set_margin_end(32);
+    sheet_content.append(&full_widget);
+    sheet_content.append(&lyrics_scroll);
+
+    let sheet = adw::BottomSheet::new();
+    sheet.set_content(Some(&toolbar));
+    sheet.set_sheet(Some(&sheet_content));
+    sheet.set_bottom_bar(Some(&bar_widget));
+    sheet.set_full_width(true);
 
     let window = adw::ApplicationWindow::builder()
         .application(app)
         .title("Opensourcemusic")
         .default_width(900)
         .default_height(640)
-        .content(&toolbar)
+        .content(&sheet)
         .build();
 
-    connect_player(&ui);
+    let ui = Rc::new(Ui {
+        player: Player::new(),
+        bus_watch: RefCell::default(),
+        current: Cell::new(None),
+        playing: Cell::new(false),
+        seek_pending: Cell::new(None),
+        window: window.clone(),
+        stack,
+        empty,
+        store,
+        bar,
+        full,
+        lyrics_list,
+        lyrics_scroll,
+        lyrics: RefCell::default(),
+        lyric_index: Cell::new(None),
+        thumbs: RefCell::default(),
+        thumbs_loading: RefCell::default(),
+    });
 
-    let ui_clone = ui.clone();
-    list.connect_activate(move |_, pos| play_index(&ui_clone, pos as usize));
-
+    list.set_factory(Some(&row_factory(&ui)));
     let u = ui.clone();
-    let win = window.clone();
-    folder_button.connect_clicked(move |_| choose_folder(&u, &win));
+    list.connect_activate(move |_, pos| play_index(&u, pos as usize));
+    let u = ui.clone();
+    folder_button.connect_clicked(move |_| choose_folder(&u));
+    let u = ui.clone();
+    ui.lyrics_list.connect_row_activated(move |_, row| {
+        let time = u
+            .lyrics
+            .borrow()
+            .get(row.index() as usize)
+            .and_then(|l| l.time);
+        if let Some(t) = time {
+            seek_to(&u, t);
+        }
+    });
+    for c in [&ui.bar, &ui.full] {
+        let u = ui.clone();
+        c.play.connect_clicked(move |_| toggle_play(&u));
+        let u = ui.clone();
+        c.next.connect_clicked(move |_| step(&u, 1));
+        let u = ui.clone();
+        c.prev.connect_clicked(move |_| step(&u, -1));
+        let u = ui.clone();
+        // `change-value` solo se emite cuando el usuario mueve la barra.
+        c.seek.connect_change_value(move |_, _, value| {
+            seek_to(&u, value);
+            glib::Propagation::Proceed
+        });
+    }
 
+    connect_player(&ui);
     load_library(ui);
     window.present();
+}
+
+fn load_css() {
+    let provider = gtk::CssProvider::new();
+    provider.load_from_string(CSS);
+    gtk::style_context_add_provider_for_display(
+        &gdk::Display::default().expect("Sin pantalla"),
+        &provider,
+        gtk::STYLE_PROVIDER_PRIORITY_APPLICATION,
+    );
+}
+
+impl Controls {
+    fn new(cover_size: i32) -> Self {
+        let cover = gtk::Image::builder()
+            .pixel_size(cover_size)
+            .overflow(gtk::Overflow::Hidden)
+            .build();
+        let title = ellipsized();
+        let artist = ellipsized();
+        artist.add_css_class("dim-label");
+        let position = dim_label("0:00");
+        let duration = dim_label("0:00");
+        for l in [&position, &duration] {
+            l.add_css_class("numeric");
+            l.add_css_class("caption");
+        }
+        let seek = gtk::Scale::with_range(gtk::Orientation::Horizontal, 0.0, 1.0, 1.0);
+        seek.set_hexpand(true);
+        seek.set_valign(gtk::Align::Center);
+        let c = Self {
+            cover,
+            title,
+            artist,
+            prev: icon_button("media-skip-backward-symbolic", "Anterior"),
+            play: icon_button("media-playback-start-symbolic", "Reproducir"),
+            next: icon_button("media-skip-forward-symbolic", "Siguiente"),
+            seek,
+            position,
+            duration,
+        };
+        c.play.add_css_class("circular");
+        set_cover(&c.cover, None);
+        c
+    }
+
+    /// Barra inferior: al pulsarla se abre la hoja.
+    fn compact() -> (Self, gtk::Widget) {
+        let c = Self::new(THUMB);
+        c.cover.add_css_class("cover");
+        c.title.add_css_class("heading");
+        c.artist.add_css_class("caption");
+        let info = gtk::Box::new(gtk::Orientation::Vertical, 2);
+        info.set_valign(gtk::Align::Center);
+        info.set_size_request(200, -1);
+        info.append(&c.title);
+        info.append(&c.artist);
+
+        let bar = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+        bar.add_css_class("toolbar");
+        append_all(
+            &bar,
+            &[
+                c.cover.upcast_ref(),
+                info.upcast_ref(),
+                c.prev.upcast_ref(),
+                c.play.upcast_ref(),
+                c.next.upcast_ref(),
+                c.position.upcast_ref(),
+                c.seek.upcast_ref(),
+                c.duration.upcast_ref(),
+            ],
+        );
+        (c, bar.upcast())
+    }
+
+    /// Columna izquierda de «Reproduciendo ahora».
+    fn full() -> (Self, gtk::Widget) {
+        let c = Self::new(BIG);
+        c.cover.add_css_class("big-cover");
+        c.title.add_css_class("title-3");
+        for l in [&c.title, &c.artist] {
+            l.set_xalign(0.5);
+        }
+        let seek_row = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+        append_all(
+            &seek_row,
+            &[
+                c.position.upcast_ref(),
+                c.seek.upcast_ref(),
+                c.duration.upcast_ref(),
+            ],
+        );
+        let buttons = gtk::Box::new(gtk::Orientation::Horizontal, 18);
+        buttons.set_halign(gtk::Align::Center);
+        append_all(
+            &buttons,
+            &[
+                c.prev.upcast_ref(),
+                c.play.upcast_ref(),
+                c.next.upcast_ref(),
+            ],
+        );
+
+        let column = gtk::Box::new(gtk::Orientation::Vertical, 8);
+        column.set_valign(gtk::Align::Center);
+        column.set_size_request(BIG, -1);
+        append_all(
+            &column,
+            &[
+                c.cover.upcast_ref(),
+                c.title.upcast_ref(),
+                c.artist.upcast_ref(),
+                seek_row.upcast_ref(),
+                buttons.upcast_ref(),
+            ],
+        );
+        c.cover.set_margin_bottom(16);
+        (c, column.upcast())
+    }
+}
+
+fn icon_button(icon: &str, tooltip: &str) -> gtk::Button {
+    let b = gtk::Button::from_icon_name(icon);
+    b.set_tooltip_text(Some(tooltip));
+    b.add_css_class("flat");
+    b.set_valign(gtk::Align::Center);
+    b
+}
+
+fn ellipsized() -> gtk::Label {
+    gtk::Label::builder()
+        .xalign(0.0)
+        .ellipsize(gtk::pango::EllipsizeMode::End)
+        .build()
+}
+
+fn dim_label(text: &str) -> gtk::Label {
+    let l = gtk::Label::new(Some(text));
+    l.add_css_class("dim-label");
+    l
+}
+
+fn append_all(container: &gtk::Box, children: &[&gtk::Widget]) {
+    for c in children {
+        container.append(*c);
+    }
+}
+
+fn set_cover(image: &gtk::Image, texture: Option<&gdk::Texture>) {
+    match texture {
+        Some(t) => {
+            image.remove_css_class("dim-label");
+            image.set_paintable(Some(t));
+        }
+        None => {
+            image.add_css_class("dim-label");
+            image.set_icon_name(Some("audio-x-generic-symbolic"));
+        }
+    }
 }
 
 /// Escanea en un hilo aparte para no bloquear la interfaz.
@@ -105,13 +369,14 @@ fn load_library(ui: Rc<Ui>) {
     });
 }
 
-fn choose_folder(ui: &Rc<Ui>, window: &adw::ApplicationWindow) {
+fn choose_folder(ui: &Rc<Ui>) {
     let dialog = gtk::FileDialog::builder()
         .title("Elegir carpeta de música")
         .initial_folder(&gio::File::for_path(library::music_dir()))
         .build();
     let ui = ui.clone();
-    dialog.select_folder(Some(window), gio::Cancellable::NONE, move |res| {
+    let window = ui.window.clone();
+    dialog.select_folder(Some(&window), gio::Cancellable::NONE, move |res| {
         let Some(dir) = res.ok().and_then(|f| f.path()) else {
             return;
         };
@@ -120,60 +385,71 @@ fn choose_folder(ui: &Rc<Ui>, window: &adw::ApplicationWindow) {
         }
         ui.player.stop();
         ui.current.set(None);
-        ui.title.set_label("");
-        ui.artist.set_label("");
+        for c in [&ui.bar, &ui.full] {
+            c.title.set_label("");
+            c.artist.set_label("");
+            set_cover(&c.cover, None);
+        }
+        show_lyrics(&ui, Vec::new());
+        ui.thumbs.borrow_mut().clear();
         load_library(ui.clone());
     });
 }
 
-fn row_factory() -> gtk::SignalListItemFactory {
+fn row_factory(ui: &Rc<Ui>) -> gtk::SignalListItemFactory {
     let factory = gtk::SignalListItemFactory::new();
     factory.connect_setup(|_, item| {
         let item = item.downcast_ref::<gtk::ListItem>().unwrap();
 
-        let title = gtk::Label::builder()
-            .xalign(0.0)
-            .ellipsize(gtk::pango::EllipsizeMode::End)
+        let cover = gtk::Image::builder()
+            .pixel_size(THUMB)
+            .overflow(gtk::Overflow::Hidden)
             .build();
-        let artist = gtk::Label::builder()
-            .xalign(0.0)
-            .ellipsize(gtk::pango::EllipsizeMode::End)
-            .build();
+        cover.add_css_class("cover");
+        let title = ellipsized();
+        let artist = ellipsized();
         artist.add_css_class("dim-label");
         artist.add_css_class("caption");
         let text = gtk::Box::new(gtk::Orientation::Vertical, 2);
         text.set_hexpand(true);
+        text.set_valign(gtk::Align::Center);
         text.append(&title);
         text.append(&artist);
 
-        let album = gtk::Label::builder()
-            .xalign(0.0)
-            .width_chars(24)
-            .max_width_chars(24)
-            .ellipsize(gtk::pango::EllipsizeMode::End)
-            .build();
+        let album = ellipsized();
+        album.set_width_chars(24);
+        album.set_max_width_chars(24);
         album.add_css_class("dim-label");
-        let duration = gtk::Label::new(None);
-        duration.add_css_class("dim-label");
+        let duration = dim_label("");
         duration.add_css_class("numeric");
 
         let row = gtk::Box::new(gtk::Orientation::Horizontal, 12);
-        row.set_margin_top(6);
-        row.set_margin_bottom(6);
-        row.set_margin_start(6);
+        row.set_margin_top(4);
+        row.set_margin_bottom(4);
+        row.set_margin_start(4);
         row.set_margin_end(6);
-        row.append(&text);
-        row.append(&album);
-        row.append(&duration);
+        append_all(
+            &row,
+            &[
+                cover.upcast_ref(),
+                text.upcast_ref(),
+                album.upcast_ref(),
+                duration.upcast_ref(),
+            ],
+        );
         item.set_child(Some(&row));
     });
-    factory.connect_bind(|_, item| {
+
+    let ui = Rc::downgrade(ui);
+    factory.connect_bind(move |_, item| {
+        let Some(ui) = ui.upgrade() else { return };
         let item = item.downcast_ref::<gtk::ListItem>().unwrap();
         let obj = item.item().and_downcast::<glib::BoxedAnyObject>().unwrap();
         let track = obj.borrow::<Track>();
         let row = item.child().unwrap();
 
-        let text = row.first_child().unwrap();
+        let cover = row.first_child().unwrap();
+        let text = cover.next_sibling().unwrap();
         let album = text.next_sibling().unwrap();
         let duration = album.next_sibling().unwrap();
         let title = text.first_child().unwrap();
@@ -183,6 +459,16 @@ fn row_factory() -> gtk::SignalListItemFactory {
         set_label(&artist, &track.artist);
         set_label(&album, &track.album);
         set_label(&duration, &library::format_time(track.duration_secs));
+
+        let cover = cover.downcast::<gtk::Image>().unwrap();
+        let cached = ui.thumbs.borrow().get(&track.path).cloned();
+        match cached {
+            Some(texture) => set_cover(&cover, texture.as_ref()),
+            None => {
+                set_cover(&cover, None);
+                request_thumb(&ui, track.path.clone(), item.position());
+            }
+        }
     });
     factory
 }
@@ -191,100 +477,43 @@ fn set_label(widget: &gtk::Widget, text: &str) {
     widget.downcast_ref::<gtk::Label>().unwrap().set_label(text);
 }
 
-fn player_bar(
-    store: gio::ListStore,
-    stack: gtk::Stack,
-    empty: adw::StatusPage,
-) -> (gtk::Box, Rc<Ui>) {
-    let button = |icon: &str, tooltip: &str| {
-        let b = gtk::Button::from_icon_name(icon);
-        b.set_tooltip_text(Some(tooltip));
-        b.add_css_class("flat");
-        b.set_valign(gtk::Align::Center);
-        b
-    };
-    let prev = button("media-skip-backward-symbolic", "Anterior");
-    let play_button = button("media-playback-start-symbolic", "Reproducir");
-    play_button.add_css_class("circular");
-    let next = button("media-skip-forward-symbolic", "Siguiente");
-
-    let title = gtk::Label::builder()
-        .xalign(0.0)
-        .ellipsize(gtk::pango::EllipsizeMode::End)
-        .build();
-    title.add_css_class("heading");
-    let artist = gtk::Label::builder()
-        .xalign(0.0)
-        .ellipsize(gtk::pango::EllipsizeMode::End)
-        .build();
-    artist.add_css_class("dim-label");
-    artist.add_css_class("caption");
-    let info = gtk::Box::new(gtk::Orientation::Vertical, 2);
-    info.set_valign(gtk::Align::Center);
-    info.set_size_request(200, -1);
-    info.append(&title);
-    info.append(&artist);
-
-    let position = gtk::Label::new(Some("0:00"));
-    let duration = gtk::Label::new(Some("0:00"));
-    for l in [&position, &duration] {
-        l.add_css_class("dim-label");
-        l.add_css_class("numeric");
-        l.add_css_class("caption");
+/// Carga la miniatura en segundo plano y vuelve a pintar la fila al acabar.
+fn request_thumb(ui: &Rc<Ui>, path: PathBuf, position: u32) {
+    if !ui.thumbs_loading.borrow_mut().insert(path.clone()) {
+        return;
     }
-    let seek = gtk::Scale::with_range(gtk::Orientation::Horizontal, 0.0, 1.0, 1.0);
-    seek.set_hexpand(true);
-    seek.set_valign(gtk::Align::Center);
-
-    let bar = gtk::Box::new(gtk::Orientation::Horizontal, 6);
-    bar.add_css_class("toolbar");
-    for w in [
-        prev.upcast_ref::<gtk::Widget>(),
-        play_button.upcast_ref(),
-        next.upcast_ref(),
-        info.upcast_ref(),
-        position.upcast_ref(),
-        seek.upcast_ref(),
-        duration.upcast_ref(),
-    ] {
-        bar.append(w);
-    }
-
-    let ui = Rc::new(Ui {
-        player: Player::new(),
-        bus_watch: RefCell::default(),
-        current: Cell::new(None),
-        playing: Cell::new(false),
-        seek_pending: Cell::new(None),
-        stack,
-        empty,
-        store,
-        title,
-        artist,
-        play_button: play_button.clone(),
-        seek: seek.clone(),
-        position,
-        duration,
+    let size = THUMB * ui.window.scale_factor();
+    let ui = ui.clone();
+    glib::spawn_future_local(async move {
+        let p = path.clone();
+        let texture = gio::spawn_blocking(move || covers::load(&p, size))
+            .await
+            .ok()
+            .flatten();
+        ui.thumbs_loading.borrow_mut().remove(&path);
+        ui.thumbs.borrow_mut().insert(path.clone(), texture);
+        let same_row = ui
+            .store
+            .item(position)
+            .and_downcast::<glib::BoxedAnyObject>()
+            .is_some_and(|o| o.borrow::<Track>().path == path);
+        if same_row {
+            ui.store.items_changed(position, 1, 1);
+        }
+        if current_path(&ui).as_ref() == Some(&path) {
+            let thumbs = ui.thumbs.borrow();
+            set_cover(&ui.bar.cover, thumbs.get(&path).and_then(Option::as_ref));
+        }
     });
+}
 
-    let u = ui.clone();
-    play_button.connect_clicked(move |_| toggle_play(&u));
-    let u = ui.clone();
-    next.connect_clicked(move |_| step(&u, 1));
-    let u = ui.clone();
-    prev.connect_clicked(move |_| step(&u, -1));
-    let u = ui.clone();
-    // `change-value` solo se emite cuando el usuario mueve la barra.
-    seek.connect_change_value(move |_, _, value| {
-        // Mostramos el nuevo tiempo al instante e ignoramos las posiciones
-        // antiguas que GStreamer aún tenga en cola hasta que confirme el seek.
-        u.seek_pending.set(Some(glib::monotonic_time()));
-        u.position.set_label(&library::format_time(value as u64));
-        u.player.seek_secs(value);
-        glib::Propagation::Proceed
-    });
-
-    (bar, ui)
+fn current_path(ui: &Ui) -> Option<PathBuf> {
+    let index = ui.current.get()?;
+    let obj = ui
+        .store
+        .item(index as u32)
+        .and_downcast::<glib::BoxedAnyObject>()?;
+    Some(obj.borrow::<Track>().path.clone())
 }
 
 fn connect_player(ui: &Rc<Ui>) {
@@ -302,12 +531,17 @@ fn connect_player(ui: &Rc<Ui>) {
                     return;
                 }
                 u.seek_pending.set(None);
-                u.seek.set_value(secs as f64);
-                u.position.set_label(&library::format_time(secs));
+                for c in [&u.bar, &u.full] {
+                    c.seek.set_value(secs);
+                    c.position.set_label(&library::format_time(secs as u64));
+                }
+                update_lyrics(&u, secs);
             }
             Event::Duration(secs) => {
-                u.seek.set_range(0.0, secs.max(1) as f64);
-                u.duration.set_label(&library::format_time(secs));
+                for c in [&u.bar, &u.full] {
+                    c.seek.set_range(0.0, secs.max(1) as f64);
+                    c.duration.set_label(&library::format_time(secs));
+                }
             }
             Event::Playing(playing) => {
                 u.playing.set(playing);
@@ -316,8 +550,10 @@ fn connect_player(ui: &Rc<Ui>) {
                 } else {
                     ("media-playback-start-symbolic", "Reproducir")
                 };
-                u.play_button.set_icon_name(icon);
-                u.play_button.set_tooltip_text(Some(tip));
+                for c in [&u.bar, &u.full] {
+                    c.play.set_icon_name(icon);
+                    c.play.set_tooltip_text(Some(tip));
+                }
             }
             Event::EndOfStream => step(&u, 1),
             Event::SeekDone => u.seek_pending.set(None),
@@ -326,7 +562,19 @@ fn connect_player(ui: &Rc<Ui>) {
     ui.bus_watch.replace(Some(guard));
 }
 
-fn play_index(ui: &Ui, index: usize) {
+fn seek_to(ui: &Ui, secs: f64) {
+    // Mostramos el nuevo tiempo al instante e ignoramos las posiciones
+    // antiguas que GStreamer aún tenga en cola hasta que confirme el seek.
+    ui.seek_pending.set(Some(glib::monotonic_time()));
+    for c in [&ui.bar, &ui.full] {
+        c.seek.set_value(secs);
+        c.position.set_label(&library::format_time(secs as u64));
+    }
+    update_lyrics(ui, secs);
+    ui.player.seek_secs(secs);
+}
+
+fn play_index(ui: &Rc<Ui>, index: usize) {
     let Some(obj) = ui
         .store
         .item(index as u32)
@@ -336,12 +584,80 @@ fn play_index(ui: &Ui, index: usize) {
     };
     let track = obj.borrow::<Track>();
     ui.current.set(Some(index));
-    ui.title.set_label(&track.title);
-    ui.artist.set_label(&track.artist);
+    for c in [&ui.bar, &ui.full] {
+        c.title.set_label(&track.title);
+        c.artist.set_label(&track.artist);
+    }
+    let thumb = ui.thumbs.borrow().get(&track.path).cloned().flatten();
+    set_cover(&ui.bar.cover, thumb.as_ref());
+    set_cover(&ui.full.cover, None);
+    show_lyrics(ui, Vec::new());
     ui.player.load_and_play(&track.path);
+
+    // Carátula grande y letra, fuera del hilo de la interfaz.
+    let path = track.path.clone();
+    let size = BIG * ui.window.scale_factor();
+    let ui = ui.clone();
+    glib::spawn_future_local(async move {
+        let p = path.clone();
+        let Ok((cover, lines)) =
+            gio::spawn_blocking(move || (covers::load(&p, size), lyrics::load(&p))).await
+        else {
+            return;
+        };
+        if ui.current.get() != Some(index) {
+            return;
+        }
+        set_cover(&ui.full.cover, cover.as_ref());
+        show_lyrics(&ui, lines);
+    });
 }
 
-fn toggle_play(ui: &Ui) {
+fn show_lyrics(ui: &Ui, lines: Vec<Line>) {
+    ui.lyrics_list.remove_all();
+    for line in &lines {
+        let label = gtk::Label::builder()
+            .label(&line.text)
+            .xalign(0.0)
+            .wrap(true)
+            .build();
+        label.add_css_class("lyric");
+        ui.lyrics_list.append(&label);
+    }
+    ui.lyric_index.set(None);
+    ui.lyrics_scroll.vadjustment().set_value(0.0);
+    ui.lyrics.replace(lines);
+}
+
+/// Resalta la línea que suena y la mantiene visible.
+fn update_lyrics(ui: &Ui, secs: f64) {
+    let index = ui
+        .lyrics
+        .borrow()
+        .iter()
+        .rposition(|l| l.time.is_some_and(|t| t <= secs + 0.15));
+    if index == ui.lyric_index.get() {
+        return;
+    }
+    if let Some(row) = ui.lyric_index.get().and_then(|i| lyric_label(ui, i)) {
+        row.remove_css_class("current");
+    }
+    ui.lyric_index.set(index);
+    let Some(label) = index.and_then(|i| lyric_label(ui, i)) else {
+        return;
+    };
+    label.add_css_class("current");
+    if let Some(point) = label.compute_point(&ui.lyrics_list, &graphene::Point::zero()) {
+        let adj = ui.lyrics_scroll.vadjustment();
+        adj.set_value(point.y() as f64 - adj.page_size() / 3.0);
+    }
+}
+
+fn lyric_label(ui: &Ui, index: usize) -> Option<gtk::Widget> {
+    ui.lyrics_list.row_at_index(index as i32)?.child()
+}
+
+fn toggle_play(ui: &Rc<Ui>) {
     match ui.current.get() {
         None => play_index(ui, 0),
         Some(_) if ui.playing.get() => ui.player.pause(),
@@ -350,7 +666,7 @@ fn toggle_play(ui: &Ui) {
 }
 
 /// Avanza (`1`) o retrocede (`-1`) en la lista; se detiene en los extremos.
-fn step(ui: &Ui, delta: isize) {
+fn step(ui: &Rc<Ui>, delta: isize) {
     let len = ui.store.n_items() as isize;
     let Some(cur) = ui.current.get() else {
         return play_index(ui, 0);

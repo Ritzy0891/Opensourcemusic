@@ -1,4 +1,6 @@
+mod covers;
 mod library;
+mod lyrics;
 mod player;
 mod ui;
 

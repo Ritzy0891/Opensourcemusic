@@ -7,7 +7,7 @@ use gtk::glib;
 
 /// Eventos del reproductor que interesan a la interfaz (posiciones en segundos).
 pub enum Event {
-    Position(u64),
+    Position(f64),
     Duration(u64),
     Playing(bool),
     EndOfStream,
@@ -24,7 +24,7 @@ impl Player {
         play.set_video_track_enabled(false);
 
         let mut config = play.config();
-        config.set_position_update_interval(500);
+        config.set_position_update_interval(200);
         play.set_config(config).ok();
 
         Self { play }
@@ -39,7 +39,9 @@ impl Player {
             .message_bus()
             .add_watch_local(move |_, msg| {
                 match gst_play::PlayMessage::parse(msg) {
-                    Ok(M::PositionUpdated(m)) => f(Event::Position(secs(m.position()))),
+                    Ok(M::PositionUpdated(m)) => f(Event::Position(
+                        m.position().map(|t| t.seconds_f64()).unwrap_or(0.0),
+                    )),
                     Ok(M::DurationChanged(m)) => f(Event::Duration(secs(m.duration()))),
                     Ok(M::StateChanged(m)) => {
                         f(Event::Playing(m.state() == gst_play::PlayState::Playing))

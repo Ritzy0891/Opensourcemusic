@@ -11,6 +11,7 @@ pub enum Event {
     Duration(u64),
     Playing(bool),
     EndOfStream,
+    SeekDone,
 }
 
 pub struct Player {
@@ -44,6 +45,7 @@ impl Player {
                         f(Event::Playing(m.state() == gst_play::PlayState::Playing))
                     }
                     Ok(M::EndOfStream(_)) => f(Event::EndOfStream),
+                    Ok(M::SeekDone(_)) => f(Event::SeekDone),
                     Ok(M::Error(m)) => eprintln!("Error de reproducción: {}", m.error()),
                     _ => {}
                 }

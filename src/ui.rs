@@ -14,6 +14,8 @@ struct Ui {
     bus_watch: RefCell<Option<gst::bus::BusWatchGuard>>,
     current: Cell<Option<usize>>,
     playing: Cell<bool>,
+    /// Momento (µs monotónicos) del último seek aún sin confirmar.
+    seek_pending: Cell<Option<i64>>,
     stack: gtk::Stack,
     empty: adw::StatusPage,
     store: gio::ListStore,
@@ -253,6 +255,7 @@ fn player_bar(
         bus_watch: RefCell::default(),
         current: Cell::new(None),
         playing: Cell::new(false),
+        seek_pending: Cell::new(None),
         stack,
         empty,
         store,
@@ -273,6 +276,10 @@ fn player_bar(
     let u = ui.clone();
     // `change-value` solo se emite cuando el usuario mueve la barra.
     seek.connect_change_value(move |_, _, value| {
+        // Mostramos el nuevo tiempo al instante e ignoramos las posiciones
+        // antiguas que GStreamer aún tenga en cola hasta que confirme el seek.
+        u.seek_pending.set(Some(glib::monotonic_time()));
+        u.position.set_label(&library::format_time(value as u64));
         u.player.seek_secs(value);
         glib::Propagation::Proceed
     });
@@ -287,6 +294,14 @@ fn connect_player(ui: &Rc<Ui>) {
         let Some(u) = weak.upgrade() else { return };
         match event {
             Event::Position(secs) => {
+                // Por si nunca llega SeekDone, no bloqueamos más de 2 s.
+                if u.seek_pending
+                    .get()
+                    .is_some_and(|t| glib::monotonic_time() - t < 2_000_000)
+                {
+                    return;
+                }
+                u.seek_pending.set(None);
                 u.seek.set_value(secs as f64);
                 u.position.set_label(&library::format_time(secs));
             }
@@ -305,6 +320,7 @@ fn connect_player(ui: &Rc<Ui>) {
                 u.play_button.set_tooltip_text(Some(tip));
             }
             Event::EndOfStream => step(&u, 1),
+            Event::SeekDone => u.seek_pending.set(None),
         }
     });
     ui.bus_watch.replace(Some(guard));

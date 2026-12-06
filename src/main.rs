@@ -1,4 +1,5 @@
 mod covers;
+mod groups;
 mod library;
 mod lyrics;
 mod mpris;

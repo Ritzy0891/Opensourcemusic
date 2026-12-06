@@ -10,6 +10,7 @@ use adw::prelude::*;
 use gtk::{gdk, gio, glib, graphene};
 
 use crate::covers;
+use crate::groups::{self, Group, Kind};
 use crate::library::{self, Track};
 use crate::lyrics::{self, Line};
 use crate::mpris;
@@ -68,7 +69,16 @@ struct Ui {
     empty: adw::StatusPage,
     store: gio::ListStore,
     visible: gtk::FilterListModel,
+    filter: gtk::CustomFilter,
     search: RefCell<String>,
+    tabs: adw::ToggleGroup,
+    /// Álbum o artista abierto (filtra la lista de canciones).
+    group_filter: RefCell<Option<(Kind, String)>>,
+    group_header: gtk::Box,
+    group_title: gtk::Label,
+    groups_store: gio::ListStore,
+    /// De qué tipo son los grupos construidos (None: hay que rehacerlos).
+    groups_kind: Cell<Option<Kind>>,
     bar: Controls,
     full: Controls,
     lyrics_list: gtk::ListBox,
@@ -104,15 +114,54 @@ pub fn build_window(app: &adw::Application) {
         .spinning(true)
         .halign(gtk::Align::Center)
         .build();
+    // Cabecera de un álbum o artista abierto: «← Nombre».
+    let back = icon_button("go-previous-symbolic", "Volver");
+    let group_title = ellipsized();
+    group_title.add_css_class("heading");
+    let group_header = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+    group_header.set_margin_start(6);
+    group_header.set_margin_top(4);
+    group_header.append(&back);
+    group_header.append(&group_title);
+    group_header.set_visible(false);
+    let songs_page = gtk::Box::new(gtk::Orientation::Vertical, 0);
+    songs_page.append(&group_header);
+    songs_page.append(&scrolled);
+
+    let groups_store = gio::ListStore::new::<glib::BoxedAnyObject>();
+    let groups_list = gtk::ListView::new(
+        Some(gtk::NoSelection::new(Some(groups_store.clone()))),
+        None::<gtk::ListItemFactory>,
+    );
+    groups_list.set_single_click_activate(true);
+    groups_list.add_css_class("navigation-sidebar");
+    let groups_scrolled = gtk::ScrolledWindow::builder()
+        .hscrollbar_policy(gtk::PolicyType::Never)
+        .child(&groups_list)
+        .vexpand(true)
+        .build();
+
     let stack = gtk::Stack::new();
     stack.add_named(&loading, Some("loading"));
     stack.add_named(&empty, Some("empty"));
-    stack.add_named(&scrolled, Some("list"));
+    stack.add_named(&songs_page, Some("list"));
+    stack.add_named(&groups_scrolled, Some("groups"));
+
+    let tabs = adw::ToggleGroup::new();
+    tabs.add_css_class("flat");
+    for (name, label) in [
+        ("songs", "Canciones"),
+        ("albums", "Álbumes"),
+        ("artists", "Artistas"),
+    ] {
+        tabs.add(adw::Toggle::builder().name(name).label(label).build());
+    }
+    tabs.set_active_name(Some("songs"));
 
     let folder_button = gtk::Button::from_icon_name("folder-music-symbolic");
     folder_button.set_tooltip_text(Some("Elegir carpeta de música"));
     let header = adw::HeaderBar::new();
-    header.set_title_widget(Some(&gtk::Label::new(None)));
+    header.set_title_widget(Some(&tabs));
     header.pack_end(&folder_button);
     let search_button = gtk::ToggleButton::builder()
         .icon_name("system-search-symbolic")
@@ -226,7 +275,14 @@ pub fn build_window(app: &adw::Application) {
         empty,
         store,
         visible,
+        filter: filter.clone(),
         search: RefCell::default(),
+        tabs: tabs.clone(),
+        group_filter: RefCell::default(),
+        group_header,
+        group_title,
+        groups_store,
+        groups_kind: Cell::new(None),
         bar,
         full,
         lyrics_list,
@@ -246,21 +302,42 @@ pub fn build_window(app: &adw::Application) {
     search_entry.connect_search_changed(move |e| {
         u.search.replace(e.text().to_lowercase());
         f.changed(gtk::FilterChange::Different);
+        // Buscar siempre muestra canciones.
+        if !e.text().is_empty() && u.stack.visible_child_name().as_deref() == Some("groups") {
+            u.tabs.set_active_name(Some("songs"));
+        }
+    });
+    groups_list.set_factory(Some(&group_factory(&ui)));
+    let u = ui.clone();
+    groups_list.connect_activate(move |_, pos| open_group(&u, pos));
+    let u = ui.clone();
+    back.connect_clicked(move |_| close_group(&u));
+    let u = ui.clone();
+    tabs.connect_active_name_notify(move |_| {
+        // Cambiar de pestaña cierra el álbum/artista abierto.
+        if u.group_filter.borrow().is_some() {
+            u.group_filter.replace(None);
+            u.filter.changed(gtk::FilterChange::LessStrict);
+        }
+        show_view(&u);
     });
     let u = Rc::downgrade(&ui);
     filter.set_filter_func(move |obj| {
         let Some(u) = u.upgrade() else { return true };
-        let query = u.search.borrow();
-        if query.is_empty() {
-            return true;
-        }
         let track = obj
             .downcast_ref::<glib::BoxedAnyObject>()
             .unwrap()
             .borrow::<Track>();
-        [&track.title, &track.artist, &track.album]
-            .iter()
-            .any(|f| f.to_lowercase().contains(query.as_str()))
+        if let Some((kind, name)) = u.group_filter.borrow().as_ref()
+            && kind.key(&track) != name
+        {
+            return false;
+        }
+        let query = u.search.borrow();
+        query.is_empty()
+            || [&track.title, &track.artist, &track.album]
+                .iter()
+                .any(|f| f.to_lowercase().contains(query.as_str()))
     });
     search_bar.set_key_capture_widget(Some(&window));
     let u = ui.clone();
@@ -498,10 +575,10 @@ fn load_library(ui: Rc<Ui>) {
             .await
             .unwrap_or_default();
 
-        ui.stack
-            .set_visible_child_name(if tracks.is_empty() { "empty" } else { "list" });
         let items: Vec<_> = tracks.into_iter().map(glib::BoxedAnyObject::new).collect();
         ui.store.splice(0, ui.store.n_items(), &items);
+        ui.groups_kind.set(None);
+        show_view(&ui);
         if !ui.restored.replace(true) {
             restore_state(&ui);
         }
@@ -660,9 +737,18 @@ fn request_thumb(ui: &Rc<Ui>, obj: &glib::BoxedAnyObject, path: PathBuf) {
             .flatten();
         ui.thumbs_loading.borrow_mut().remove(&path);
         ui.thumbs.borrow_mut().insert(path.clone(), texture);
-        // Vuelve a enlazar la fila para que muestre la miniatura.
+        // Vuelve a enlazar las filas (canción y su grupo) para que la muestren.
         if let Some(position) = ui.store.find(&obj) {
             ui.store.items_changed(position, 1, 1);
+            let group = (0..ui.groups_store.n_items()).find(|&i| {
+                ui.groups_store
+                    .item(i)
+                    .and_downcast::<glib::BoxedAnyObject>()
+                    .is_some_and(|g| g.borrow::<Group>().first == position as usize)
+            });
+            if let Some(i) = group {
+                ui.groups_store.items_changed(i, 1, 1);
+            }
         }
         if current_path(&ui).as_ref() == Some(&path) {
             let thumbs = ui.thumbs.borrow();
@@ -1129,4 +1215,146 @@ fn seek_by(ui: &Rc<Ui>, delta: f64) {
         let max = ui.bar.seek.adjustment().upper();
         seek_to(ui, (ui.bar.seek.value() + delta).clamp(0.0, max));
     }
+}
+
+fn active_kind(ui: &Ui) -> Option<Kind> {
+    match ui.tabs.active_name()?.as_str() {
+        "albums" => Some(Kind::Album),
+        "artists" => Some(Kind::Artist),
+        _ => None,
+    }
+}
+
+/// Muestra la página que toca según la pestaña y el grupo abierto.
+fn show_view(ui: &Rc<Ui>) {
+    if ui.store.n_items() == 0 {
+        if ui.stack.visible_child_name().as_deref() != Some("loading") {
+            ui.stack.set_visible_child_name("empty");
+        }
+        return;
+    }
+    let open = ui.group_filter.borrow().clone();
+    ui.group_header.set_visible(open.is_some());
+    match (active_kind(ui), open) {
+        (Some(_), Some((_, name))) => {
+            ui.group_title.set_label(&name);
+            ui.stack.set_visible_child_name("list");
+        }
+        (Some(kind), None) => {
+            build_groups(ui, kind);
+            ui.stack.set_visible_child_name("groups");
+        }
+        (None, _) => ui.stack.set_visible_child_name("list"),
+    }
+}
+
+/// Construye los grupos solo cuando se abre la pestaña (y tras reescanear).
+fn build_groups(ui: &Ui, kind: Kind) {
+    if ui.groups_kind.get() == Some(kind) {
+        return;
+    }
+    let items: Vec<_> = (0..ui.store.n_items())
+        .filter_map(|i| ui.store.item(i).and_downcast::<glib::BoxedAnyObject>())
+        .collect();
+    let tracks: Vec<_> = items.iter().map(|o| o.borrow::<Track>()).collect();
+    let groups = groups::build(kind, tracks.iter().map(|t| &**t));
+    drop(tracks);
+    let objs: Vec<_> = groups.into_iter().map(glib::BoxedAnyObject::new).collect();
+    ui.groups_store.splice(0, ui.groups_store.n_items(), &objs);
+    ui.groups_kind.set(Some(kind));
+}
+
+fn open_group(ui: &Rc<Ui>, pos: u32) {
+    let (Some(kind), Some(obj)) = (
+        active_kind(ui),
+        ui.groups_store
+            .item(pos)
+            .and_downcast::<glib::BoxedAnyObject>(),
+    ) else {
+        return;
+    };
+    let name = obj.borrow::<Group>().name.clone();
+    ui.group_filter.replace(Some((kind, name)));
+    ui.filter.changed(gtk::FilterChange::MoreStrict);
+    show_view(ui);
+}
+
+fn close_group(ui: &Rc<Ui>) {
+    ui.group_filter.replace(None);
+    ui.filter.changed(gtk::FilterChange::LessStrict);
+    show_view(ui);
+}
+
+fn group_factory(ui: &Rc<Ui>) -> gtk::SignalListItemFactory {
+    let factory = gtk::SignalListItemFactory::new();
+    factory.connect_setup(|_, item| {
+        let item = item.downcast_ref::<gtk::ListItem>().unwrap();
+        let cover = gtk::Image::builder()
+            .pixel_size(THUMB)
+            .overflow(gtk::Overflow::Hidden)
+            .build();
+        cover.add_css_class("cover");
+        let title = ellipsized();
+        let detail = ellipsized();
+        detail.add_css_class("dim-label");
+        detail.add_css_class("caption");
+        let text = gtk::Box::new(gtk::Orientation::Vertical, 2);
+        text.set_hexpand(true);
+        text.set_valign(gtk::Align::Center);
+        text.append(&title);
+        text.append(&detail);
+        let count = dim_label("");
+        count.add_css_class("numeric");
+        let row = gtk::Box::new(gtk::Orientation::Horizontal, 12);
+        row.set_margin_top(4);
+        row.set_margin_bottom(4);
+        row.set_margin_start(4);
+        row.set_margin_end(6);
+        append_all(
+            &row,
+            &[cover.upcast_ref(), text.upcast_ref(), count.upcast_ref()],
+        );
+        item.set_child(Some(&row));
+    });
+    let ui = Rc::downgrade(ui);
+    factory.connect_bind(move |_, item| {
+        let Some(ui) = ui.upgrade() else { return };
+        let item = item.downcast_ref::<gtk::ListItem>().unwrap();
+        let obj = item.item().and_downcast::<glib::BoxedAnyObject>().unwrap();
+        let group = obj.borrow::<Group>();
+        let row = item.child().unwrap();
+        let cover = row.first_child().unwrap();
+        let text = cover.next_sibling().unwrap();
+        let count = text.next_sibling().unwrap();
+        let title = text.first_child().unwrap();
+        let detail = title.next_sibling().unwrap();
+        set_label(&title, &group.name);
+        set_label(&detail, &group.detail);
+        detail.set_visible(!group.detail.is_empty());
+        let n = group.count;
+        set_label(
+            &count,
+            &format!("{n} {}", if n == 1 { "canción" } else { "canciones" }),
+        );
+
+        // Carátula de la primera canción, compartiendo la caché de miniaturas.
+        let cover = cover.downcast::<gtk::Image>().unwrap();
+        let Some(first) = ui
+            .store
+            .item(group.first as u32)
+            .and_downcast::<glib::BoxedAnyObject>()
+        else {
+            return;
+        };
+        let path = first.borrow::<Track>().path.clone();
+        let cached = ui.thumbs.borrow().get(&path).cloned();
+        match cached {
+            Some(texture) => set_cover(&cover, texture.as_ref()),
+            None => {
+                set_cover(&cover, None);
+                request_thumb(&ui, &first, path);
+            }
+        }
+    });
+    factory
 }

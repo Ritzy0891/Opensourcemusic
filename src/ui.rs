@@ -1072,7 +1072,14 @@ fn request_thumb(ui: &Rc<Ui>, path: PathBuf) {
             .await
             .ok()
             .flatten();
-        ui.thumbs_loading.borrow_mut().remove(&path);
+        let idle = {
+            let mut loading = ui.thumbs_loading.borrow_mut();
+            loading.remove(&path);
+            loading.is_empty()
+        };
+        if idle {
+            library::release_free_memory();
+        }
         let name = path.to_string_lossy();
         let waiters = ui
             .thumb_waiters
@@ -1272,6 +1279,8 @@ fn load_current(ui: &Rc<Ui>, resume: Option<f64>) {
             return;
         }
         ui.full.show_cover(cover.as_ref());
+        // La carátula anterior ya se soltó: devuelve esa memoria.
+        library::release_free_memory();
         let need_lyrics = lines.is_empty();
         show_lyrics(&ui, lines);
 

@@ -223,8 +223,9 @@ pub fn format_time(secs: u64) -> String {
     format!("{}:{:02}", secs / 60, secs % 60)
 }
 
-/// Devuelve al sistema la memoria libre que glibc retiene tras el escaneo.
-fn release_free_memory() {
+/// Devuelve al sistema la memoria libre que glibc retiene (tras el escaneo
+/// o tras decodificar carátulas).
+pub fn release_free_memory() {
     #[cfg(all(target_os = "linux", target_env = "gnu"))]
     {
         unsafe extern "C" {

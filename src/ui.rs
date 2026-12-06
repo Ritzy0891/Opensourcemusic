@@ -63,6 +63,8 @@ row:hover .row-menu > button, row:focus-within .row-menu > button, .row-menu > b
 .swatch.orquidea { background: linear-gradient(135deg, #fbeff5 50%, #d56199 50%); }
 .swatch.morado { background: linear-gradient(135deg, #f3eefc 50%, #7e4bc4 50%); }
 .swatch.azul { background: linear-gradient(135deg, #edf4fd 50%, #2f6fd1 50%); }
+.swatch.cancion { background: linear-gradient(135deg, #c0392b, #d56199 35%, #7e4bc4 65%, #2f8a46); }
+.swatch.cancion-app { background: linear-gradient(135deg, #c0392b, #d56199 35%, #7e4bc4 65%, #2f8a46); box-shadow: inset 0 0 0 4px rgba(255,255,255,0.7); }
 .swatch.verde { background: linear-gradient(135deg, #edf7f0 50%, #2f8a46 50%); }
 ";
 
@@ -355,6 +357,7 @@ pub fn build_window(app: &adw::Application) {
     let now_page = adw::ToolbarView::new();
     // Fondo opaco del tema.
     now_page.add_css_class("background");
+    now_page.add_css_class("now-page");
     now_page.add_top_bar(&now_header);
     now_page.set_content(Some(&sheet_content));
 
@@ -701,6 +704,7 @@ impl Controls {
 
         let bar = gtk::Box::new(gtk::Orientation::Horizontal, 6);
         bar.add_css_class("toolbar");
+        bar.add_css_class("bottom-bar");
         append_all(
             &bar,
             &[
@@ -1093,6 +1097,7 @@ fn request_thumb(ui: &Rc<Ui>, path: PathBuf) {
         }
         if current_path(&ui).as_ref() == Some(&path) {
             set_cover(&ui.bar.cover, texture.as_ref());
+            theme::set_song_color(texture.as_ref().map(covers::average_color));
         }
         ui.thumbs.borrow_mut().insert(path, texture);
     });
@@ -1238,8 +1243,14 @@ fn load_current(ui: &Rc<Ui>, resume: Option<f64>) {
         c.title.set_label(&track.title);
         c.artist.set_label(&track.artist);
     }
-    let thumb = ui.thumbs.borrow().get(&track.path).cloned().flatten();
+    let cached = ui.thumbs.borrow().get(&track.path).cloned();
+    let thumb = cached.clone().flatten();
     set_cover(&ui.bar.cover, thumb.as_ref());
+    // Color de la canción (temas «color de la canción»), de la miniatura.
+    match cached {
+        Some(t) => theme::set_song_color(t.as_ref().map(covers::average_color)),
+        None => request_thumb(ui, track.path.clone()),
+    }
     ui.full.show_cover(None);
     show_lyrics(ui, Vec::new());
     highlight_queue(ui);
@@ -1494,6 +1505,18 @@ fn update_lyrics(ui: &Ui, secs: f64) {
         row.remove_css_class("current");
     }
     ui.lyric_index.set(index);
+    // Líneas ya cantadas (en los temas de canción se ven en blanco tenue).
+    let mut i = 0;
+    while let Some(row) = ui.lyrics_list.row_at_index(i) {
+        if let Some(l) = row.child() {
+            if index.is_some_and(|c| (i as usize) < c) {
+                l.add_css_class("sung");
+            } else {
+                l.remove_css_class("sung");
+            }
+        }
+        i += 1;
+    }
     let Some(label) = index.and_then(|i| lyric_label(ui, i)) else {
         return;
     };
@@ -2013,7 +2036,11 @@ fn appearance_section() -> gtk::Box {
     let swatches = gtk::Box::new(gtk::Orientation::Horizontal, 8);
     swatches.set_halign(gtk::Align::Center);
     let mut first: Option<gtk::ToggleButton> = None;
-    for &(id, name, _, _) in theme::THEMES {
+    let ids = theme::THEMES
+        .iter()
+        .map(|t| (t.0, t.1))
+        .chain(theme::SONG_THEMES.iter().copied());
+    for (id, name) in ids {
         let b = gtk::ToggleButton::builder()
             .tooltip_text(name)
             .css_classes(["swatch", id])

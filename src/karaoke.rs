@@ -54,6 +54,7 @@ impl Karaoke {
             .hide_on_close(true)
             .content(&content)
             .build();
+        window.add_css_class("karaoke");
         let w = window.clone();
         let click = gtk::GestureClick::new();
         click.connect_released(move |_, _, _, _| w.close());

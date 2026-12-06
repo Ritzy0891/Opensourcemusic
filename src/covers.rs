@@ -4,6 +4,7 @@
 use std::path::Path;
 
 use gtk::gdk_pixbuf::prelude::*;
+use gtk::prelude::*;
 use gtk::{gdk, gdk_pixbuf};
 use lofty::picture::PictureType;
 use lofty::prelude::*;
@@ -59,6 +60,36 @@ pub fn decode(data: Vec<u8>, size: i32) -> Option<gdk::Texture> {
     Some(gdk::Texture::for_pixbuf(&square))
 }
 
+/// Color medio de una miniatura (RGB 0–255), dando más peso a los píxeles
+/// con color que a los grises, para que no salga un marrón apagado.
+pub fn average_color(texture: &gdk::Texture) -> [f64; 3] {
+    let (w, h) = (texture.width() as usize, texture.height() as usize);
+    let stride = w * 4;
+    let mut buf = vec![0u8; stride * h];
+    // Formato por defecto de GDK: BGRA (premultiplicado) en memoria.
+    texture.download(&mut buf, stride);
+    weighted_average(&buf)
+}
+
+fn weighted_average(bgra: &[u8]) -> [f64; 3] {
+    let mut sum = [0.0; 3];
+    let mut total = 0.0;
+    for px in bgra.chunks_exact(4) {
+        let (b, g, r) = (px[0] as f64, px[1] as f64, px[2] as f64);
+        let max = r.max(g).max(b);
+        let min = r.min(g).min(b);
+        let weight = (max - min) / 255.0 + 0.05;
+        sum[0] += r * weight;
+        sum[1] += g * weight;
+        sum[2] += b * weight;
+        total += weight;
+    }
+    if total == 0.0 {
+        return [0.0; 3];
+    }
+    sum.map(|v| v / total)
+}
+
 fn embedded(audio: &Path) -> Option<Vec<u8>> {
     let options = lofty::config::ParseOptions::new().read_properties(false);
     let file = lofty::probe::Probe::open(audio)
@@ -95,7 +126,6 @@ fn from_folder(audio: &Path) -> Option<Vec<u8>> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use gtk::prelude::*;
 
     /// Diagnóstico con un archivo real:
     /// `COVER_FILE=/ruta/cancion.opus cargo test cover_of_file -- --ignored --nocapture`
@@ -134,5 +164,15 @@ mod tests {
         let small = gdk_pixbuf::Pixbuf::new(gdk_pixbuf::Colorspace::Rgb, false, 8, 80, 50).unwrap();
         let t = decode(small.save_to_bufferv("png", &[]).unwrap(), 120).unwrap();
         assert_eq!((t.width(), t.height()), (50, 50));
+    }
+
+    #[test]
+    fn colorful_pixels_win_over_grey() {
+        // 1 píxel rojo y 3 grises: domina el rojo.
+        let px = [
+            0, 0, 255, 255, 128, 128, 128, 255, 128, 128, 128, 255, 128, 128, 128, 255,
+        ];
+        let [r, g, b] = weighted_average(&px);
+        assert!(r > 200.0 && g < 60.0 && b < 60.0, "{r} {g} {b}");
     }
 }

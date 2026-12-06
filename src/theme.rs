@@ -61,6 +61,24 @@ pub const THEMES: &[(&str, &str, Palette, Palette)] = &[
         },
     ),
     (
+        "orquidea",
+        "Orquídea",
+        Palette {
+            bg: "#fbeff5",
+            surface: "#f5dce9",
+            fg: "#3a1a2b",
+            accent: "#d56199",
+            on_accent: "#ffffff",
+        },
+        Palette {
+            bg: "#2b1a23",
+            surface: "#3b2431",
+            fg: "#fae6f0",
+            accent: "#e488b6",
+            on_accent: "#2b1a23",
+        },
+    ),
+    (
         "morado",
         "Lavanda",
         Palette {

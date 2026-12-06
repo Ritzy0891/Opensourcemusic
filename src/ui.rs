@@ -40,6 +40,7 @@ const CSS: &str = "
 .swatch:checked { outline: 2px solid var(--window-fg-color); outline-offset: 2px; }
 .swatch.mono { background: linear-gradient(135deg, #ffffff 50%, #1c1c1c 50%); }
 .swatch.rosa { background: linear-gradient(135deg, #fdeef4 50%, #d6336c 50%); }
+.swatch.orquidea { background: linear-gradient(135deg, #fbeff5 50%, #d56199 50%); }
 .swatch.morado { background: linear-gradient(135deg, #f3eefc 50%, #7e4bc4 50%); }
 .swatch.azul { background: linear-gradient(135deg, #edf4fd 50%, #2f6fd1 50%); }
 .swatch.verde { background: linear-gradient(135deg, #edf7f0 50%, #2f8a46 50%); }

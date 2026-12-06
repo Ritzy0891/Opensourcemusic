@@ -12,6 +12,7 @@ use gtk::{gdk, gio, glib, graphene};
 use crate::covers;
 use crate::library::{self, Track};
 use crate::lyrics::{self, Line};
+use crate::mpris;
 use crate::player::{Event, Player};
 use crate::queue::{Queue, Repeat};
 
@@ -49,6 +50,11 @@ struct Ui {
     player: Player,
     bus_watch: RefCell<Option<gst::bus::BusWatchGuard>>,
     queue: RefCell<Queue<glib::BoxedAnyObject>>,
+    mpris: RefCell<Option<Rc<mpris_server::Player>>>,
+    /// Contador para dar a cada reproducción un id de pista MPRIS distinto.
+    track_serial: Cell<u64>,
+    sheet: adw::BottomSheet,
+    search_bar: gtk::SearchBar,
     playing: Cell<bool>,
     /// Momento (µs monotónicos) del último seek aún sin confirmar.
     seek_pending: Cell<Option<i64>>,
@@ -202,6 +208,10 @@ pub fn build_window(app: &adw::Application) {
         player: Player::new(),
         bus_watch: RefCell::default(),
         queue: RefCell::default(),
+        mpris: RefCell::default(),
+        track_serial: Cell::new(0),
+        sheet: sheet.clone(),
+        search_bar: search_bar.clone(),
         playing: Cell::new(false),
         seek_pending: Cell::new(None),
         window: window.clone(),
@@ -277,8 +287,7 @@ pub fn build_window(app: &adw::Application) {
         let u = ui.clone();
         c.repeat.connect_clicked(move |_| {
             let mode = u.queue.borrow().repeat.cycle();
-            u.queue.borrow_mut().repeat = mode;
-            show_repeat(&u, mode);
+            set_repeat(&u, mode);
         });
         let u = ui.clone();
         // `change-value` solo se emite cuando el usuario mueve la barra.
@@ -289,6 +298,8 @@ pub fn build_window(app: &adw::Application) {
     }
 
     connect_player(&ui);
+    add_shortcuts(&ui);
+    start_mpris(&ui);
     load_library(ui);
     window.present();
 }
@@ -643,6 +654,9 @@ fn connect_player(ui: &Rc<Ui>) {
                     c.position.set_label(&library::format_time(secs as u64));
                 }
                 update_lyrics(&u, secs);
+                if let Some(m) = u.mpris.borrow().as_ref() {
+                    mpris::set_position(m, secs);
+                }
             }
             Event::Duration(secs) => {
                 for c in [&u.bar, &u.full] {
@@ -652,6 +666,9 @@ fn connect_player(ui: &Rc<Ui>) {
             }
             Event::Playing(playing) => {
                 u.playing.set(playing);
+                if let Some(m) = u.mpris.borrow().as_ref() {
+                    mpris::set_playing(m, playing);
+                }
                 let (icon, tip) = if playing {
                     ("media-playback-pause-symbolic", "Pausar")
                 } else {
@@ -679,6 +696,9 @@ fn seek_to(ui: &Ui, secs: f64) {
     }
     update_lyrics(ui, secs);
     ui.player.seek_secs(secs);
+    if let Some(m) = ui.mpris.borrow().as_ref() {
+        mpris::seeked(m, secs);
+    }
 }
 
 /// Empieza una cola con lo que se ve en la lista (respeta la búsqueda).
@@ -717,6 +737,10 @@ fn play_current(ui: &Rc<Ui>) {
     show_lyrics(ui, Vec::new());
     highlight_queue(ui);
     ui.player.load_and_play(&track.path);
+    ui.track_serial.set(ui.track_serial.get() + 1);
+    if let Some(m) = ui.mpris.borrow().as_ref() {
+        mpris::set_track(m, &track, ui.track_serial.get());
+    }
 
     // Carátula grande y letra, fuera del hilo de la interfaz.
     let path = track.path.clone();
@@ -773,6 +797,9 @@ fn set_shuffle(ui: &Ui, on: bool) {
         return;
     }
     ui.queue.borrow_mut().set_shuffle(on);
+    if let Some(m) = ui.mpris.borrow().as_ref() {
+        mpris::set_shuffle(m, on);
+    }
     // Mantén los dos botones (barra y hoja) iguales.
     for c in [&ui.bar, &ui.full] {
         c.shuffle.set_active(on);
@@ -780,7 +807,11 @@ fn set_shuffle(ui: &Ui, on: bool) {
     refresh_queue(ui);
 }
 
-fn show_repeat(ui: &Ui, mode: Repeat) {
+fn set_repeat(ui: &Ui, mode: Repeat) {
+    ui.queue.borrow_mut().repeat = mode;
+    if let Some(m) = ui.mpris.borrow().as_ref() {
+        mpris::set_repeat(m, mode);
+    }
     let (icon, tip) = match mode {
         Repeat::Off => ("media-playlist-consecutive-symbolic", "Repetir: no"),
         Repeat::All => ("media-playlist-repeat-symbolic", "Repetir: todas"),
@@ -859,6 +890,9 @@ fn next(ui: &Rc<Ui>, auto: bool) {
         play_current(ui);
     } else {
         ui.player.stop();
+        if let Some(m) = ui.mpris.borrow().as_ref() {
+            mpris::set_stopped(m);
+        }
     }
 }
 
@@ -869,5 +903,121 @@ fn prev(ui: &Rc<Ui>) {
     }
     if ui.queue.borrow_mut().prev().is_some() {
         play_current(ui);
+    }
+}
+
+fn start_mpris(ui: &Rc<Ui>) {
+    let ui = ui.clone();
+    glib::spawn_future_local(async move {
+        let Some(m) = mpris::start().await else {
+            return;
+        };
+        let w = Rc::downgrade(&ui);
+        // Cada callback recibe la Ui débil para no crear ciclos.
+        let on = move |f: fn(&Rc<Ui>)| {
+            let w = w.clone();
+            move |_: &mpris_server::Player| {
+                if let Some(u) = w.upgrade() {
+                    f(&u)
+                }
+            }
+        };
+        m.connect_play_pause(on(toggle_play));
+        m.connect_play(on(|u| {
+            if !u.playing.get() {
+                toggle_play(u)
+            }
+        }));
+        m.connect_pause(on(|u| u.player.pause()));
+        m.connect_stop(on(|u| u.player.stop()));
+        m.connect_next(on(|u| next(u, false)));
+        m.connect_previous(on(prev));
+        m.connect_raise(on(|u| u.window.present()));
+        let w = Rc::downgrade(&ui);
+        m.connect_seek(move |_, offset| {
+            if let Some(u) = w.upgrade() {
+                let secs = u.bar.seek.value() + offset.as_micros() as f64 / 1e6;
+                seek_to(&u, secs.clamp(0.0, u.bar.seek.adjustment().upper()));
+            }
+        });
+        let w = Rc::downgrade(&ui);
+        m.connect_set_position(move |_, _, time| {
+            if let Some(u) = w.upgrade() {
+                seek_to(&u, time.as_micros() as f64 / 1e6);
+            }
+        });
+        let w = Rc::downgrade(&ui);
+        m.connect_set_shuffle(move |_, on| {
+            if let Some(u) = w.upgrade() {
+                set_shuffle(&u, on);
+            }
+        });
+        let w = Rc::downgrade(&ui);
+        m.connect_set_loop_status(move |_, status| {
+            if let Some(u) = w.upgrade() {
+                set_repeat(&u, mpris::repeat_from(status));
+            }
+        });
+        ui.mpris.replace(Some(m));
+    });
+}
+
+/// Atajos de teclado. Espacio y las flechas no actúan mientras se escribe.
+fn add_shortcuts(ui: &Rc<Ui>) {
+    let controller = gtk::ShortcutController::new();
+    controller.set_propagation_phase(gtk::PropagationPhase::Capture);
+    let add = |accel: &str, f: fn(&Rc<Ui>), skip_when_typing: bool| {
+        let w = Rc::downgrade(ui);
+        let action = gtk::CallbackAction::new(move |_, _| {
+            let Some(u) = w.upgrade() else {
+                return glib::Propagation::Proceed;
+            };
+            let typing = gtk::prelude::GtkWindowExt::focus(&u.window)
+                .is_some_and(|f| f.is::<gtk::Text>() || f.is::<gtk::Editable>());
+            if skip_when_typing && typing {
+                return glib::Propagation::Proceed;
+            }
+            f(&u);
+            glib::Propagation::Stop
+        });
+        controller.add_shortcut(gtk::Shortcut::new(
+            gtk::ShortcutTrigger::parse_string(accel),
+            Some(action),
+        ));
+    };
+    add("space", toggle_play, true);
+    add("<Control>Right", |u| next(u, false), false);
+    add("<Control>Left", prev, false);
+    add("<Shift>Right", |u| seek_by(u, 10.0), true);
+    add("<Shift>Left", |u| seek_by(u, -10.0), true);
+    add(
+        "<Control>s",
+        |u| set_shuffle(u, !u.queue.borrow().shuffle()),
+        false,
+    );
+    add(
+        "<Control>r",
+        |u| set_repeat(u, u.queue.borrow().repeat.cycle()),
+        false,
+    );
+    add(
+        "<Control>f",
+        |u| u.search_bar.set_search_mode(!u.search_bar.is_search_mode()),
+        false,
+    );
+    add(
+        "<Control>l",
+        |u| u.sheet.set_open(!u.sheet.is_open()),
+        false,
+    );
+    add("<Control>o", choose_folder, false);
+    add("<Control>q", |u| u.window.close(), false);
+    ui.window.add_controller(controller);
+}
+
+fn seek_by(ui: &Rc<Ui>, delta: f64) {
+    if ui.queue.borrow().current().is_some() {
+        let max = ui.bar.seek.adjustment().upper();
+        seek_to(ui, (ui.bar.seek.value() + delta).clamp(0.0, max));
     }
 }

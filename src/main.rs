@@ -1,6 +1,7 @@
 mod covers;
 mod library;
 mod lyrics;
+mod mpris;
 mod player;
 mod queue;
 mod ui;

@@ -38,6 +38,22 @@ sudo pacman -S --needed base-devel gtk4 libadwaita \
 cargo run --release
 ```
 
+## Atajos de teclado
+
+| Atajo | Acción |
+|---|---|
+| Espacio | Reproducir / pausar |
+| Ctrl+→ / Ctrl+← | Siguiente / anterior |
+| Mayús+→ / Mayús+← | Avanzar / retroceder 10 s |
+| Ctrl+S | Aleatorio |
+| Ctrl+R | Repetir (no / todas / una) |
+| Ctrl+F (o empezar a escribir) | Buscar |
+| Ctrl+L | Abrir o cerrar «Reproduciendo ahora» |
+| Ctrl+O | Elegir carpeta de música |
+| Ctrl+Q | Salir |
+
+Las teclas multimedia y los controles de GNOME funcionan mediante MPRIS.
+
 ## Estructura
 
 ```
@@ -48,6 +64,7 @@ src/
   covers.rs    carátulas incrustadas o de la carpeta, escaladas
   lyrics.rs    lectura de letras LRC
   queue.rs     cola, aleatorio y repetir
+  mpris.rs     controles de GNOME y teclas multimedia (MPRIS)
   ui.rs        ventana, barra inferior y hoja «Reproduciendo ahora»
 ```
 
@@ -56,7 +73,7 @@ src/
 - Caché JSON de la biblioteca.
 - Pestañas Canciones / Álbumes / Artistas / Top.
 - Karaoke por palabra (enhanced LRC) a pantalla completa.
-- Atajos de teclado, MPRIS y recordar el estado.
+- Recordar el estado entre sesiones.
 - Conteo local de reproducciones.
 
 ## Licencia

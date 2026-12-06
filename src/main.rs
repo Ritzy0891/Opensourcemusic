@@ -6,6 +6,7 @@ mod lyrics;
 mod mpris;
 mod online;
 mod player;
+mod playlists;
 mod queue;
 mod state;
 mod stats;

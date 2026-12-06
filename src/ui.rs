@@ -17,6 +17,7 @@ use crate::lyrics::{self, Line};
 use crate::mpris;
 use crate::online;
 use crate::player::{Event, Player};
+use crate::playlists::{self, Playlist};
 use crate::queue::{Queue, Repeat};
 use crate::state::{self, State};
 use crate::stats;
@@ -74,7 +75,11 @@ struct Ui {
     stack: gtk::Stack,
     empty: adw::StatusPage,
     store: gio::ListStore,
-    visible: gtk::FilterListModel,
+    visible: gtk::SortListModel,
+    sorter: gtk::CustomSorter,
+    playlists: RefCell<Vec<Playlist>>,
+    /// Posición de cada canción en la lista .m3u abierta (vacío si no hay).
+    playlist_order: RefCell<HashMap<PathBuf, usize>>,
     filter: gtk::CustomFilter,
     search: RefCell<String>,
     tabs: adw::ToggleGroup,
@@ -114,7 +119,10 @@ pub fn build_window(app: &adw::Application) {
 
     let store = gio::ListStore::new::<glib::BoxedAnyObject>();
     let filter = gtk::CustomFilter::new(|_| true);
-    let visible = gtk::FilterListModel::new(Some(store.clone()), Some(filter.clone()));
+    let filtered = gtk::FilterListModel::new(Some(store.clone()), Some(filter.clone()));
+    // Solo ordena cuando hay una lista .m3u abierta (en su orden).
+    let sorter = gtk::CustomSorter::new(|_, _| gtk::Ordering::Equal);
+    let visible = gtk::SortListModel::new(Some(filtered), Some(sorter.clone()));
     let selection = gtk::NoSelection::new(Some(visible.clone()));
     let list = gtk::ListView::new(Some(selection), None::<gtk::ListItemFactory>);
     list.set_single_click_activate(true);
@@ -196,6 +204,7 @@ pub fn build_window(app: &adw::Application) {
         ("songs", "Canciones"),
         ("albums", "Álbumes"),
         ("artists", "Artistas"),
+        ("playlists", "Listas"),
         ("top", "Top"),
     ] {
         tabs.add(adw::Toggle::builder().name(name).label(label).build());
@@ -340,6 +349,9 @@ pub fn build_window(app: &adw::Application) {
         empty,
         store,
         visible,
+        sorter: sorter.clone(),
+        playlists: RefCell::default(),
+        playlist_order: RefCell::default(),
         filter: filter.clone(),
         search: RefCell::default(),
         tabs: tabs.clone(),
@@ -398,10 +410,10 @@ pub fn build_window(app: &adw::Application) {
     tabs.connect_active_name_notify(move |_| {
         // Cambiar de pestaña cierra el álbum/artista abierto.
         if u.group_filter.borrow().is_some() {
-            u.group_filter.replace(None);
-            u.filter.changed(gtk::FilterChange::LessStrict);
+            close_group(&u);
+        } else {
+            show_view(&u);
         }
-        show_view(&u);
     });
     let u = Rc::downgrade(&ui);
     filter.set_filter_func(move |obj| {
@@ -410,16 +422,38 @@ pub fn build_window(app: &adw::Application) {
             .downcast_ref::<glib::BoxedAnyObject>()
             .unwrap()
             .borrow::<Track>();
-        if let Some((kind, name)) = u.group_filter.borrow().as_ref()
-            && kind.key(&track) != name
-        {
-            return false;
+        match u.group_filter.borrow().as_ref() {
+            Some((Kind::Playlist, _)) if !u.playlist_order.borrow().contains_key(&track.path) => {
+                return false;
+            }
+            Some((kind, name)) if *kind != Kind::Playlist && kind.key(&track) != name => {
+                return false;
+            }
+            _ => {}
         }
         let query = u.search.borrow();
         query.is_empty()
             || [&track.title, &track.artist, &track.album]
                 .iter()
                 .any(|f| f.to_lowercase().contains(query.as_str()))
+    });
+    let u = Rc::downgrade(&ui);
+    sorter.set_sort_func(move |a, b| {
+        let Some(u) = u.upgrade() else {
+            return gtk::Ordering::Equal;
+        };
+        let order = u.playlist_order.borrow();
+        if order.is_empty() {
+            return gtk::Ordering::Equal;
+        }
+        let pos = |o: &glib::Object| {
+            let track = o
+                .downcast_ref::<glib::BoxedAnyObject>()
+                .unwrap()
+                .borrow::<Track>();
+            order.get(&track.path).copied().unwrap_or(usize::MAX)
+        };
+        pos(a).cmp(&pos(b)).into()
     });
     search_bar.set_key_capture_widget(Some(&window));
     let u = ui.clone();
@@ -657,9 +691,11 @@ fn load_library(ui: Rc<Ui>) {
         ui.empty
             .set_description(Some(&format!("Añade música a {}", dir.display())));
         ui.stack.set_visible_child_name("loading");
-        let tracks = gio::spawn_blocking(move || library::scan(&dir))
-            .await
-            .unwrap_or_default();
+        let (tracks, lists) =
+            gio::spawn_blocking(move || (library::scan(&dir), playlists::find(&dir)))
+                .await
+                .unwrap_or_default();
+        ui.playlists.replace(lists);
 
         let items: Vec<_> = tracks.into_iter().map(glib::BoxedAnyObject::new).collect();
         ui.store.splice(0, ui.store.n_items(), &items);
@@ -1371,6 +1407,7 @@ fn active_kind(ui: &Ui) -> Option<Kind> {
     match ui.tabs.active_name()?.as_str() {
         "albums" => Some(Kind::Album),
         "artists" => Some(Kind::Artist),
+        "playlists" => Some(Kind::Playlist),
         _ => None,
     }
 }
@@ -1410,9 +1447,12 @@ fn build_groups(ui: &Ui, kind: Kind) {
     let items: Vec<_> = (0..ui.store.n_items())
         .filter_map(|i| ui.store.item(i).and_downcast::<glib::BoxedAnyObject>())
         .collect();
-    let tracks: Vec<_> = items.iter().map(|o| o.borrow::<Track>()).collect();
-    let groups = groups::build(kind, tracks.iter().map(|t| &**t));
-    drop(tracks);
+    let groups = if kind == Kind::Playlist {
+        playlist_groups(ui, &items)
+    } else {
+        let tracks: Vec<_> = items.iter().map(|o| o.borrow::<Track>()).collect();
+        groups::build(kind, tracks.iter().map(|t| &**t))
+    };
     let objs: Vec<_> = groups.into_iter().map(glib::BoxedAnyObject::new).collect();
     ui.groups_store.splice(0, ui.groups_store.n_items(), &objs);
     ui.groups_kind.set(Some(kind));
@@ -1428,14 +1468,34 @@ fn open_group(ui: &Rc<Ui>, pos: u32) {
         return;
     };
     let name = obj.borrow::<Group>().name.clone();
+    if kind == Kind::Playlist {
+        let order = ui
+            .playlists
+            .borrow()
+            .iter()
+            .find(|p| p.name == name)
+            .map(|p| {
+                // Si una canción se repite, cuenta su primera aparición.
+                let mut order = HashMap::new();
+                for (i, path) in p.paths.iter().enumerate() {
+                    order.entry(path.clone()).or_insert(i);
+                }
+                order
+            })
+            .unwrap_or_default();
+        ui.playlist_order.replace(order);
+    }
     ui.group_filter.replace(Some((kind, name)));
-    ui.filter.changed(gtk::FilterChange::MoreStrict);
+    ui.filter.changed(gtk::FilterChange::Different);
+    ui.sorter.changed(gtk::SorterChange::Different);
     show_view(ui);
 }
 
 fn close_group(ui: &Rc<Ui>) {
     ui.group_filter.replace(None);
+    ui.playlist_order.borrow_mut().clear();
     ui.filter.changed(gtk::FilterChange::LessStrict);
+    ui.sorter.changed(gtk::SorterChange::Different);
     show_view(ui);
 }
 
@@ -1665,7 +1725,8 @@ fn watch_folder(ui: &Rc<Ui>) {
                 f.path().is_some_and(|p| {
                     library::is_audio_path(&p)
                         || p.extension().is_none()
-                        || p.extension().is_some_and(|e| e == "lrc")
+                        || p.extension()
+                            .is_some_and(|e| e == "lrc" || e == "m3u" || e == "m3u8")
                 })
             });
             let Some(u) = w.upgrade() else { return };
@@ -1686,4 +1747,30 @@ fn watch_folder(ui: &Rc<Ui>) {
         });
     }
     ui.monitors.replace(monitors);
+}
+
+/// Una fila por lista .m3u con las canciones que están en la biblioteca.
+fn playlist_groups(ui: &Ui, items: &[glib::BoxedAnyObject]) -> Vec<Group> {
+    let index: HashMap<PathBuf, usize> = items
+        .iter()
+        .enumerate()
+        .map(|(i, o)| (o.borrow::<Track>().path.clone(), i))
+        .collect();
+    ui.playlists
+        .borrow()
+        .iter()
+        .filter_map(|p| {
+            let present: Vec<usize> = p
+                .paths
+                .iter()
+                .filter_map(|x| index.get(x).copied())
+                .collect();
+            Some(Group {
+                name: p.name.clone(),
+                detail: String::new(),
+                count: present.len(),
+                first: *present.first()?,
+            })
+        })
+        .collect()
 }

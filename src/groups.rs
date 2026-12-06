@@ -10,6 +10,8 @@ use crate::library::Track;
 pub enum Kind {
     Album,
     Artist,
+    /// Listas .m3u: la pertenencia va por archivo, no por etiqueta.
+    Playlist,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -27,6 +29,7 @@ impl Kind {
         match self {
             Kind::Album => &track.album,
             Kind::Artist => &track.artist,
+            Kind::Playlist => "",
         }
     }
 }
@@ -50,7 +53,7 @@ pub fn build<'a>(kind: Kind, tracks: impl Iterator<Item = &'a Track>) -> Vec<Gro
                     name: key.to_owned(),
                     detail: match kind {
                         Kind::Album => track.artist.clone(),
-                        Kind::Artist => String::new(),
+                        _ => String::new(),
                     },
                     count: 1,
                     first: i,

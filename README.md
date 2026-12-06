@@ -2,7 +2,7 @@
 
 Reproductor de música local, minimalista y ligero, para GNOME. Escrito en Rust con GTK4/libadwaita y GStreamer.
 
-> Estado: primeras iteraciones. Lista de canciones con carátulas, reproducción, vista «Reproduciendo ahora» con letra `.lrc` sincronizada (clic en una línea para saltar), cola con aleatorio y repetir, búsqueda (empieza a escribir) y pestañas Canciones, Álbumes, Artistas y Top (más escuchadas por semana, mes o siempre; el conteo es local). La carpeta de música se elige con el botón de la barra superior.
+> Estado: primeras iteraciones. Lista de canciones con carátulas, reproducción, vista «Reproduciendo ahora» con letra `.lrc` sincronizada (clic en una línea para saltar), modo karaoke a pantalla completa (por palabra si el .lrc lo trae), cola con aleatorio y repetir, búsqueda (empieza a escribir) y pestañas Canciones, Álbumes, Artistas y Top (más escuchadas por semana, mes o siempre; el conteo es local). La carpeta de música se elige con el botón de la barra superior.
 
 ## Requisitos
 
@@ -56,6 +56,7 @@ cargo run --release
 | Ctrl+R | Repetir (no / todas / una) |
 | Ctrl+F (o empezar a escribir) | Buscar |
 | Ctrl+L | Abrir o cerrar «Reproduciendo ahora» |
+| Ctrl+K | Karaoke a pantalla completa (Esc para salir) |
 | Ctrl+O | Elegir carpeta de música |
 | Ctrl+Q | Salir |
 
@@ -69,7 +70,8 @@ src/
   library.rs   escaneo de la carpeta de música y metadatos (lofty)
   player.rs    envoltorio de GstPlay, solo audio
   covers.rs    carátulas incrustadas o de la carpeta, escaladas
-  lyrics.rs    lectura de letras LRC
+  lyrics.rs    lectura de letras LRC (también tiempos por palabra)
+  karaoke.rs   modo karaoke a pantalla completa
   queue.rs     cola, aleatorio y repetir
   groups.rs    agrupación por álbum y artista
   stats.rs     conteo local de escuchas para la pestaña Top
@@ -82,7 +84,6 @@ data/          archivo .desktop e icono
 ## Próximos pasos
 
 - Caché JSON de la biblioteca.
-- Karaoke por palabra (enhanced LRC) a pantalla completa.
 
 ## Licencia
 

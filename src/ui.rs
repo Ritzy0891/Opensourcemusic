@@ -11,6 +11,7 @@ use gtk::{gdk, gio, glib, graphene};
 
 use crate::covers;
 use crate::groups::{self, Group, Kind};
+use crate::karaoke::Karaoke;
 use crate::library::{self, Track};
 use crate::lyrics::{self, Line};
 use crate::mpris;
@@ -33,6 +34,8 @@ const CSS: &str = "
 .lyric.current { opacity: 1; font-weight: 700; }
 .queue-row.current { font-weight: 700; }
 .rank { min-width: 2em; }
+.karaoke-current { font-size: 3em; font-weight: 800; }
+.karaoke-side { font-size: 1.6em; opacity: 0.4; }
 ";
 
 /// Controles de reproducción. Hay dos juegos: la barra inferior y la hoja.
@@ -86,6 +89,8 @@ struct Ui {
     top_items: RefCell<Vec<glib::BoxedAnyObject>>,
     /// Si la canción actual ya se contó como escuchada.
     counted: Cell<bool>,
+    /// Se crea la primera vez que se abre.
+    karaoke: std::cell::OnceCell<Karaoke>,
     bar: Controls,
     full: Controls,
     lyrics_list: gtk::ListBox,
@@ -263,9 +268,13 @@ pub fn build_window(app: &adw::Application) {
             shown_panel.set_visible_child_name(&name);
         }
     });
+    let karaoke_button = icon_button("view-fullscreen-symbolic", "Karaoke (Ctrl+K)");
+    let panel_top = gtk::CenterBox::new();
+    panel_top.set_center_widget(Some(&tabs));
+    panel_top.set_end_widget(Some(&karaoke_button));
     let panel = gtk::Box::new(gtk::Orientation::Vertical, 12);
     panel.set_hexpand(true);
-    panel.append(&tabs);
+    panel.append(&panel_top);
     panel.append(&panel_stack);
 
     let sheet_content = gtk::Box::new(gtk::Orientation::Horizontal, 32);
@@ -319,6 +328,7 @@ pub fn build_window(app: &adw::Application) {
         top_list: top_list.clone(),
         top_items: RefCell::default(),
         counted: Cell::new(false),
+        karaoke: Default::default(),
         bar,
         full,
         lyrics_list,
@@ -429,6 +439,8 @@ pub fn build_window(app: &adw::Application) {
         save_state(&u);
         glib::Propagation::Proceed
     });
+    let u = ui.clone();
+    karaoke_button.connect_clicked(move |_| open_karaoke(&u));
     connect_player(&ui);
     add_shortcuts(&ui);
     start_mpris(&ui);
@@ -1063,10 +1075,14 @@ fn show_lyrics(ui: &Ui, lines: Vec<Line>) {
     ui.lyric_index.set(None);
     ui.lyrics_scroll.vadjustment().set_value(0.0);
     ui.lyrics.replace(lines);
+    update_lyrics(ui, ui.bar.seek.value());
 }
 
 /// Resalta la línea que suena y la mantiene visible.
 fn update_lyrics(ui: &Ui, secs: f64) {
+    if let Some(k) = ui.karaoke.get().filter(|k| k.is_visible()) {
+        k.update(&ui.lyrics.borrow(), secs);
+    }
     let index = ui
         .lyrics
         .borrow()
@@ -1256,6 +1272,7 @@ fn add_shortcuts(ui: &Rc<Ui>) {
         false,
     );
     add("<Control>o", choose_folder, false);
+    add("<Control>k", open_karaoke, false);
     add("<Control>q", |u| u.window.close(), false);
     ui.window.add_controller(controller);
 }
@@ -1478,4 +1495,10 @@ fn refresh_top(ui: &Rc<Ui>) {
     }
     ui.top_items
         .replace(ranked.into_iter().map(|(o, _)| o).collect());
+}
+
+fn open_karaoke(ui: &Rc<Ui>) {
+    let karaoke = ui.karaoke.get_or_init(|| Karaoke::new(&ui.window));
+    karaoke.update(&ui.lyrics.borrow(), ui.bar.seek.value());
+    karaoke.present();
 }

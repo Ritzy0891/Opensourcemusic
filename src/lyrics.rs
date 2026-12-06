@@ -11,6 +11,14 @@ pub struct Line {
     /// Segundos desde el inicio; `None` si la letra no está sincronizada.
     pub time: Option<f64>,
     pub text: String,
+    /// Sincronía por palabra (enhanced LRC); vacío si la línea no la trae.
+    pub words: Vec<Word>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Word {
+    pub time: f64,
+    pub text: String,
 }
 
 /// Busca la letra de una canción: primero un `.lrc` con el mismo nombre al
@@ -54,13 +62,18 @@ pub fn parse(text: &str) -> Vec<Line> {
         let text = strip_word_times(rest);
         if times.is_empty() {
             if !raw.trim_start().starts_with('[') {
-                plain.push(Line { time: None, text });
+                plain.push(Line {
+                    time: None,
+                    text,
+                    words: Vec::new(),
+                });
             }
         } else {
             for t in times {
                 timed.push(Line {
                     time: Some(t),
                     text: text.clone(),
+                    words: word_times(rest, t),
                 });
             }
         }
@@ -78,6 +91,9 @@ pub fn parse(text: &str) -> Vec<Line> {
     }
     for line in &mut timed {
         line.time = line.time.map(|t| (t - offset).max(0.0));
+        for word in &mut line.words {
+            word.time = (word.time - offset).max(0.0);
+        }
     }
     timed.sort_by(|a, b| a.time.partial_cmp(&b.time).unwrap());
     timed
@@ -89,6 +105,32 @@ fn parse_time(s: &str) -> Option<f64> {
     let min: u32 = min.trim().parse().ok()?;
     let sec: f64 = sec.trim().replacen(':', ".", 1).parse().ok()?;
     Some(min as f64 * 60.0 + sec)
+}
+
+/// Palabras con su tiempo a partir de las marcas `<mm:ss.xx>`. El texto
+/// anterior a la primera marca empieza con la línea (`line_time`).
+fn word_times(s: &str, line_time: f64) -> Vec<Word> {
+    let mut words = Vec::new();
+    if !s.contains('<') {
+        return words;
+    }
+    let mut time = line_time;
+    let mut rest = s;
+    loop {
+        let tag = rest.find('<').and_then(|start| {
+            let end = rest[start..].find('>')? + start;
+            parse_time(&rest[start + 1..end]).map(|t| (start, end, t))
+        });
+        let chunk = tag.map_or(rest, |(start, _, _)| &rest[..start]);
+        let text = chunk.split_whitespace().collect::<Vec<_>>().join(" ");
+        if !text.is_empty() {
+            words.push(Word { time, text });
+        }
+        let Some((_, end, t)) = tag else { break };
+        rest = &rest[end + 1..];
+        time = t;
+    }
+    words
 }
 
 /// Quita las marcas por palabra `<mm:ss.xx>` del enhanced LRC.
@@ -128,6 +170,18 @@ mod tests {
     fn strips_enhanced_word_times() {
         let lines = parse("[00:01.00]<00:01.00>Una <00:01.50>línea <00:02.00>");
         assert_eq!(lines[0].text, "Una línea");
+    }
+
+    #[test]
+    fn keeps_word_times() {
+        let lines = parse("[00:01.00]Hola <00:01.50>mundo <00:02.00>cruel");
+        let words: Vec<_> = lines[0]
+            .words
+            .iter()
+            .map(|w| (w.time, w.text.as_str()))
+            .collect();
+        assert_eq!(words, [(1.0, "Hola"), (1.5, "mundo"), (2.0, "cruel")]);
+        assert!(parse("[00:01.00]sin marcas")[0].words.is_empty());
     }
 
     #[test]

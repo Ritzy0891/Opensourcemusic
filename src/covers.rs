@@ -43,6 +43,13 @@ fn embedded(audio: &Path) -> Option<Vec<u8>> {
 }
 
 fn from_folder(audio: &Path) -> Option<Vec<u8>> {
+    // Imagen con el mismo nombre (p. ej. la miniatura que guarda yt-dlp).
+    if let Some(data) = FOLDER_EXTS
+        .iter()
+        .find_map(|e| std::fs::read(audio.with_extension(e)).ok())
+    {
+        return Some(data);
+    }
     let dir = audio.parent()?;
     FOLDER_NAMES
         .iter()

@@ -1725,8 +1725,9 @@ fn watch_folder(ui: &Rc<Ui>) {
                 f.path().is_some_and(|p| {
                     library::is_audio_path(&p)
                         || p.extension().is_none()
-                        || p.extension()
-                            .is_some_and(|e| e == "lrc" || e == "m3u" || e == "m3u8")
+                        || p.extension().is_some_and(|e| {
+                            matches!(e.to_str(), Some("lrc" | "srt" | "vtt" | "m3u" | "m3u8"))
+                        })
                 })
             });
             let Some(u) = w.upgrade() else { return };

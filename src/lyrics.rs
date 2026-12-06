@@ -27,6 +27,13 @@ pub fn load(audio: &Path) -> Vec<Line> {
     if let Ok(text) = std::fs::read_to_string(audio.with_extension("lrc")) {
         return parse(&text);
     }
+    // Subtítulos al lado (p. ej. «canción.es.srt» de yt-dlp).
+    if let Some(text) = sibling_subtitles(audio) {
+        let lines = parse_subtitles(&text);
+        if !lines.is_empty() {
+            return lines;
+        }
+    }
     let options = lofty::config::ParseOptions::new()
         .read_properties(false)
         .read_cover_art(false);
@@ -39,6 +46,82 @@ pub fn load(audio: &Path) -> Vec<Line> {
                 .find_map(|t| t.get_string(ItemKey::Lyrics).map(parse))
         })
         .unwrap_or_default()
+}
+
+fn sibling_subtitles(audio: &Path) -> Option<String> {
+    let stem = audio.file_stem()?.to_str()?;
+    let mut found: Vec<_> = std::fs::read_dir(audio.parent()?)
+        .ok()?
+        .filter_map(Result::ok)
+        .map(|e| e.path())
+        .filter(|p| {
+            let name = p.file_name().and_then(|n| n.to_str()).unwrap_or("");
+            let ext = p.extension().and_then(|e| e.to_str()).unwrap_or("");
+            name.starts_with(stem)
+                && name[stem.len()..].starts_with('.')
+                && (ext.eq_ignore_ascii_case("srt") || ext.eq_ignore_ascii_case("vtt"))
+        })
+        .collect();
+    found.sort();
+    found.iter().find_map(|p| std::fs::read_to_string(p).ok())
+}
+
+/// Subtítulos SRT o WebVTT → líneas con tiempo de inicio.
+pub fn parse_subtitles(text: &str) -> Vec<Line> {
+    let mut lines = Vec::new();
+    let mut current: Option<(f64, Vec<String>)> = None;
+    let flush = |cur: &mut Option<(f64, Vec<String>)>, lines: &mut Vec<Line>| {
+        if let Some((time, parts)) = cur.take() {
+            let text = strip_tags(&parts.join(" "));
+            if !text.is_empty() && lines.last().is_none_or(|l: &Line| l.text != text) {
+                lines.push(Line {
+                    time: Some(time),
+                    text,
+                    words: Vec::new(),
+                });
+            }
+        }
+    };
+    for raw in text.lines() {
+        let line = raw.trim().trim_start_matches('\u{feff}');
+        if let Some((start, _)) = line.split_once("-->") {
+            flush(&mut current, &mut lines);
+            current = subtitle_time(start.trim()).map(|t| (t, Vec::new()));
+        } else if line.is_empty() {
+            flush(&mut current, &mut lines);
+        } else if let Some((_, parts)) = current.as_mut() {
+            parts.push(line.to_owned());
+        }
+    }
+    flush(&mut current, &mut lines);
+    lines
+}
+
+/// `HH:MM:SS,mmm`, `HH:MM:SS.mmm` o `MM:SS.mmm` → segundos.
+fn subtitle_time(s: &str) -> Option<f64> {
+    let s = s.replace(',', ".");
+    let parts: Vec<&str> = s.split(':').collect();
+    let (h, m, sec) = match parts.as_slice() {
+        [h, m, sec] => (h.parse::<f64>().ok()?, m.parse::<f64>().ok()?, *sec),
+        [m, sec] => (0.0, m.parse::<f64>().ok()?, *sec),
+        _ => return None,
+    };
+    let sec: f64 = sec.split_whitespace().next()?.parse().ok()?;
+    Some(h * 3600.0 + m * 60.0 + sec)
+}
+
+fn strip_tags(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    let mut in_tag = false;
+    for c in s.chars() {
+        match c {
+            '<' => in_tag = true,
+            '>' if in_tag => in_tag = false,
+            _ if !in_tag => out.push(c),
+            _ => {}
+        }
+    }
+    out.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
 pub fn parse(text: &str) -> Vec<Line> {
@@ -182,6 +265,21 @@ mod tests {
             .collect();
         assert_eq!(words, [(1.0, "Hola"), (1.5, "mundo"), (2.0, "cruel")]);
         assert!(parse("[00:01.00]sin marcas")[0].words.is_empty());
+    }
+
+    #[test]
+    fn parses_srt_and_vtt() {
+        let srt = "1\n00:00:12,500 --> 00:00:14,000\nHola <i>mundo</i>\n\n2\n00:01:02,000 --> 00:01:04,000\nAdiós\nya\n";
+        let lines = parse_subtitles(srt);
+        assert_eq!(lines.len(), 2);
+        assert_eq!(lines[0].time, Some(12.5));
+        assert_eq!(lines[0].text, "Hola mundo");
+        assert_eq!(lines[1].text, "Adiós ya");
+        let vtt =
+            "WEBVTT\n\n00:05.000 --> 00:07.000 align:start\nUna\n\n00:07.000 --> 00:08.000\nUna\n";
+        let lines = parse_subtitles(vtt);
+        assert_eq!(lines.len(), 1, "las repetidas seguidas se juntan");
+        assert_eq!(lines[0].time, Some(5.0));
     }
 
     #[test]

@@ -110,7 +110,7 @@ struct Ui {
     /// Contador para dar a cada reproducción un id de pista MPRIS distinto.
     track_serial: Cell<u64>,
     sheet: Sheet,
-    search_bar: gtk::SearchBar,
+    search_entry: gtk::SearchEntry,
     playing: Cell<bool>,
     /// Momento (µs monotónicos) del último seek aún sin confirmar.
     seek_pending: Cell<Option<i64>>,
@@ -252,13 +252,8 @@ pub fn build_window(app: &adw::Application) {
 
     let tabs = adw::ToggleGroup::new();
     tabs.add_css_class("flat");
-    for (name, label) in [
-        ("songs", "Canciones"),
-        ("albums", "Álbumes"),
-        ("artists", "Artistas"),
-        ("playlists", "Listas"),
-        ("top", "Top"),
-    ] {
+    // Álbumes, Listas y Top siguen en el código, pero fuera de la barra.
+    for (name, label) in [("songs", "Canciones"), ("artists", "Artistas")] {
         tabs.add(adw::Toggle::builder().name(name).label(label).build());
     }
     tabs.set_active_name(Some("songs"));
@@ -266,32 +261,19 @@ pub fn build_window(app: &adw::Application) {
     let folder_button = gtk::Button::from_icon_name("folder-music-symbolic");
     folder_button.set_tooltip_text(Some("Elegir carpeta de música"));
     let header = adw::HeaderBar::new();
-    header.set_title_widget(Some(&tabs));
+    // Pestañas a la izquierda, búsqueda siempre visible a la derecha.
+    header.pack_start(&tabs);
+    header.set_title_widget(Some(&gtk::Box::new(gtk::Orientation::Horizontal, 0)));
     header.pack_end(&settings_menu());
     header.pack_end(&folder_button);
-    let search_button = gtk::ToggleButton::builder()
-        .icon_name("system-search-symbolic")
-        .tooltip_text("Buscar")
-        .build();
-    header.pack_start(&search_button);
     let search_entry = gtk::SearchEntry::builder()
-        .placeholder_text("Buscar canción, artista o álbum")
-        .hexpand(true)
+        .placeholder_text("Buscar canción o artista")
+        .width_request(280)
+        .valign(gtk::Align::Center)
         .build();
-    let search_clamp = adw::Clamp::builder()
-        .maximum_size(480)
-        .child(&search_entry)
-        .build();
-    let search_bar = gtk::SearchBar::builder().child(&search_clamp).build();
-    search_bar.connect_entry(&search_entry);
-    search_bar
-        .bind_property("search-mode-enabled", &search_button, "active")
-        .bidirectional()
-        .sync_create()
-        .build();
+    header.pack_end(&search_entry);
     let toolbar = adw::ToolbarView::new();
     toolbar.add_top_bar(&header);
-    toolbar.add_top_bar(&search_bar);
     toolbar.set_content(Some(&stack));
 
     let (bar, bar_widget) = Controls::compact();
@@ -421,7 +403,7 @@ pub fn build_window(app: &adw::Application) {
         mpris: RefCell::default(),
         track_serial: Cell::new(0),
         sheet: sheet.clone(),
-        search_bar: search_bar.clone(),
+        search_entry: search_entry.clone(),
         playing: Cell::new(false),
         seek_pending: Cell::new(None),
         window: window.clone(),
@@ -573,7 +555,7 @@ pub fn build_window(app: &adw::Application) {
         };
         pos(a).cmp(&pos(b)).into()
     });
-    search_bar.set_key_capture_widget(Some(&window));
+    search_entry.set_key_capture_widget(Some(&window));
     let u = ui.clone();
     ui.queue_list.connect_activate(move |_, pos| {
         u.queue.borrow_mut().jump(pos as usize);
@@ -1641,7 +1623,9 @@ fn add_shortcuts(ui: &Rc<Ui>) {
     );
     add(
         "<Control>f",
-        |u| u.search_bar.set_search_mode(!u.search_bar.is_search_mode()),
+        |u| {
+            u.search_entry.grab_focus();
+        },
         false,
     );
     add(
@@ -1650,7 +1634,7 @@ fn add_shortcuts(ui: &Rc<Ui>) {
             if u.sheet.is_open() {
                 u.sheet.set_open(false)
             } else {
-                u.search_bar.set_search_mode(false)
+                u.search_entry.set_text("")
             }
         },
         false,

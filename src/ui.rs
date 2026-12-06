@@ -26,6 +26,8 @@ use crate::theme::{self, Scheme};
 /// Tamaño lógico de las miniaturas (lista y barra) y de la carátula grande.
 const THUMB: i32 = 40;
 const BIG: i32 = 320;
+/// Ancho máximo de las listas.
+const LIST_WIDTH: i32 = 1000;
 
 const CSS: &str = "
 .cover { border-radius: 6px; }
@@ -139,7 +141,7 @@ pub fn build_window(app: &adw::Application) {
     list.add_css_class("navigation-sidebar");
     let scrolled = gtk::ScrolledWindow::builder()
         .hscrollbar_policy(gtk::PolicyType::Never)
-        .child(&list)
+        .child(&clamped(&list))
         .vexpand(true)
         .build();
 
@@ -177,7 +179,7 @@ pub fn build_window(app: &adw::Application) {
     groups_list.add_css_class("navigation-sidebar");
     let groups_scrolled = gtk::ScrolledWindow::builder()
         .hscrollbar_policy(gtk::PolicyType::Never)
-        .child(&groups_list)
+        .child(&clamped(&groups_list))
         .vexpand(true)
         .build();
 
@@ -205,7 +207,12 @@ pub fn build_window(app: &adw::Application) {
     top_page.append(
         &gtk::ScrolledWindow::builder()
             .hscrollbar_policy(gtk::PolicyType::Never)
-            .child(&top_list)
+            .child(
+                &adw::Clamp::builder()
+                    .maximum_size(LIST_WIDTH)
+                    .child(&top_list)
+                    .build(),
+            )
             .vexpand(true)
             .build(),
     );
@@ -333,7 +340,7 @@ pub fn build_window(app: &adw::Application) {
 
     let sheet = adw::BottomSheet::new();
     sheet.set_content(Some(&toolbar));
-    sheet.set_sheet(Some(&sheet_content));
+    sheet.set_sheet(Some(&crate::fill::FillBin::new(&sheet_content)));
     sheet.set_bottom_bar(Some(&bar_widget));
     sheet.set_full_width(true);
 
@@ -408,6 +415,13 @@ pub fn build_window(app: &adw::Application) {
         f.changed(gtk::FilterChange::Different);
         u.groups_filter.changed(gtk::FilterChange::Different);
         u.top_list.invalidate_filter();
+    });
+    // Al abrir la hoja o cambiar de tamaño, vuelve a centrar la línea actual.
+    let u = Rc::downgrade(&ui);
+    ui.lyrics_scroll.vadjustment().connect_changed(move |_| {
+        if let Some(u) = u.upgrade() {
+            scroll_to_lyric(&u);
+        }
     });
     let u = Rc::downgrade(&ui);
     groups_filter.set_filter_func(move |obj| {
@@ -690,6 +704,17 @@ impl Controls {
         c.cover.set_margin_bottom(16);
         (c, column.upcast())
     }
+}
+
+/// Las listas no pasan de `LIST_WIDTH` px de ancho: en ventanas anchas el
+/// álbum y la duración quedan cerca del título. Sigue siendo una lista
+/// virtual (ClampScrollable).
+fn clamped(list: &gtk::ListView) -> adw::ClampScrollable {
+    adw::ClampScrollable::builder()
+        .maximum_size(LIST_WIDTH)
+        .tightening_threshold(LIST_WIDTH)
+        .child(list)
+        .build()
 }
 
 fn icon_button(icon: &str, tooltip: &str) -> gtk::Button {
@@ -1268,9 +1293,19 @@ fn update_lyrics(ui: &Ui, secs: f64) {
         return;
     };
     label.add_css_class("current");
+    scroll_to_lyric(ui);
+}
+
+/// Centra la línea actual en el panel de letra (también al abrir la hoja,
+/// porque con la hoja cerrada el panel no tiene tamaño).
+fn scroll_to_lyric(ui: &Ui) {
+    let Some(label) = ui.lyric_index.get().and_then(|i| lyric_label(ui, i)) else {
+        return;
+    };
     if let Some(point) = label.compute_point(&ui.lyrics_list, &graphene::Point::zero()) {
         let adj = ui.lyrics_scroll.vadjustment();
-        adj.set_value(point.y() as f64 - adj.page_size() / 3.0);
+        let center = point.y() as f64 + label.height() as f64 / 2.0;
+        adj.set_value(center - adj.page_size() / 2.0);
     }
 }
 

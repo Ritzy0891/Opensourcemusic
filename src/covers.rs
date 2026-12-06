@@ -12,22 +12,26 @@ const FOLDER_NAMES: &[&str] = &[
 ];
 const FOLDER_EXTS: &[&str] = &["jpg", "jpeg", "png", "webp"];
 
-/// Devuelve la carátula escalada para caber en `size`×`size` píxeles.
+/// Carátula cuadrada de `size` px (para la carátula grande).
 pub fn load(audio: &Path, size: i32) -> Option<gdk::Texture> {
     let data = embedded(audio).or_else(|| from_folder(audio))?;
     decode(data, size)
 }
 
-/// Miniatura cuadrada de `size` px: recorta el centro (las miniaturas de
-/// vídeo son 16:9 y se verían diminutas encajadas en un cuadrado).
+/// Miniatura cuadrada de `size` px.
 pub fn load_thumb(audio: &Path, size: i32) -> Option<gdk::Texture> {
-    let data = embedded(audio).or_else(|| from_folder(audio))?;
+    load(audio, size)
+}
+
+/// Decodifica una imagen y recorta el centro en un cuadrado de `size` px:
+/// muchas carátulas de vídeo son 16:9 con franjas a los lados.
+pub fn decode(data: Vec<u8>, size: i32) -> Option<gdk::Texture> {
     let stream = gio::MemoryInputStream::from_bytes(&glib::Bytes::from_owned(data));
-    // Se decodifica ya reducida (lado mayor = 4×size) para no gastar memoria.
+    // Se decodifica ya reducida (lado mayor = 2×size) para no gastar memoria.
     let pixbuf = gdk_pixbuf::Pixbuf::from_stream_at_scale(
         &stream,
-        size * 4,
-        size * 4,
+        size * 2,
+        size * 2,
         true,
         gio::Cancellable::NONE,
     )
@@ -36,20 +40,10 @@ pub fn load_thumb(audio: &Path, size: i32) -> Option<gdk::Texture> {
     let (w, h) = (pixbuf.width(), pixbuf.height());
     let side = w.min(h);
     let square = pixbuf.new_subpixbuf((w - side) / 2, (h - side) / 2, side, side);
-    let scaled = square.scale_simple(size, size, gdk_pixbuf::InterpType::Bilinear)?;
+    let out = side.min(size);
+    let scaled = square.scale_simple(out, out, gdk_pixbuf::InterpType::Bilinear)?;
     #[allow(deprecated)]
     Some(gdk::Texture::for_pixbuf(&scaled))
-}
-
-/// Decodifica una imagen y la reduce a `size`×`size` como máximo.
-pub fn decode(data: Vec<u8>, size: i32) -> Option<gdk::Texture> {
-    let stream = gio::MemoryInputStream::from_bytes(&glib::Bytes::from_owned(data));
-    let pixbuf =
-        gdk_pixbuf::Pixbuf::from_stream_at_scale(&stream, size, size, true, gio::Cancellable::NONE)
-            .map_err(|e| eprintln!("No se pudo leer una carátula: {e}"))
-            .ok()?;
-    #[allow(deprecated)]
-    Some(gdk::Texture::for_pixbuf(&pixbuf))
 }
 
 fn embedded(audio: &Path) -> Option<Vec<u8>> {

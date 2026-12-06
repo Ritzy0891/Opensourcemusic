@@ -5,7 +5,8 @@
 //! No se envía nada salvo artista, título, álbum y duración.
 
 use std::path::PathBuf;
-use std::time::Duration;
+use std::sync::Mutex;
+use std::time::{Duration, Instant};
 
 use gtk::glib;
 use serde_json::Value;
@@ -36,6 +37,10 @@ pub fn set_enabled(on: bool) {
     }
 }
 
+/// `Ok(None)`: el servicio dice que no existe (se recuerda en la caché).
+/// `Err`: red caída o servicio ocupado (se volverá a intentar otro día).
+type Fetch<T> = Result<Option<T>, ()>;
+
 /// Letra (LRC si hay sincronizada, si no texto plano) de la canción.
 pub fn lyrics(track: &Track) -> Option<String> {
     let (artist, title) = search_terms(track);
@@ -43,12 +48,12 @@ pub fn lyrics(track: &Track) -> Option<String> {
     if let Ok(text) = std::fs::read_to_string(&cache) {
         return (!text.is_empty()).then_some(text);
     }
-    let found = fetch_lyrics(&artist, &title, track);
+    let found = fetch_lyrics(&artist, &title, track.duration_secs).ok()?;
     store(&cache, found.as_deref().unwrap_or("").as_bytes());
     found
 }
 
-fn fetch_lyrics(artist: &str, title: &str, track: &Track) -> Option<String> {
+fn fetch_lyrics(artist: &str, title: &str, duration: u64) -> Fetch<String> {
     let pick = |v: &Value| {
         ["syncedLyrics", "plainLyrics"]
             .iter()
@@ -56,31 +61,33 @@ fn fetch_lyrics(artist: &str, title: &str, track: &Track) -> Option<String> {
             .map(str::to_owned)
     };
     if !artist.is_empty() {
-        let exact = get_json(
-            agent()
-                .get("https://lrclib.net/api/get")
-                .query("artist_name", artist)
-                .query("track_name", title)
-                .query("duration", track.duration_secs.to_string()),
-        );
+        let duration = duration.to_string();
+        let exact = fetch_json(
+            "https://lrclib.net/api/get",
+            &[
+                ("artist_name", artist),
+                ("track_name", title),
+                ("duration", &duration),
+            ],
+        )?;
         if let Some(text) = exact.as_ref().and_then(pick) {
-            return Some(text);
+            return Ok(Some(text));
         }
     }
-    let mut search = agent()
-        .get("https://lrclib.net/api/search")
-        .query("track_name", title);
+    let mut query = vec![("track_name", title)];
     if !artist.is_empty() {
-        search = search.query("artist_name", artist);
+        query.push(("artist_name", artist));
     }
-    let results = get_json(search)?;
-    let results = results.as_array()?;
+    let Some(results) = fetch_json("https://lrclib.net/api/search", &query)? else {
+        return Ok(None);
+    };
+    let results = results.as_array().map(Vec::as_slice).unwrap_or_default();
     // Preferimos una con letra sincronizada.
-    results
+    Ok(results
         .iter()
         .find(|r| r["syncedLyrics"].as_str().is_some_and(|s| !s.is_empty()))
         .or(results.first())
-        .and_then(pick)
+        .and_then(pick))
 }
 
 /// Carátula (JPEG, 250 px) del álbum de la canción.
@@ -91,16 +98,23 @@ pub fn cover(track: &Track) -> Option<Vec<u8>> {
     if let Ok(data) = std::fs::read(&cache) {
         return (!data.is_empty()).then_some(data);
     }
-    let found = release_id(&artist, &title, album).and_then(|id| {
-        let url = format!("https://coverartarchive.org/release/{id}/front-250");
-        agent().get(&url).call().ok()?.body_mut().read_to_vec().ok()
-    });
+    let found = fetch_cover(&artist, &title, album).ok()?;
     store(&cache, found.as_deref().unwrap_or(&[]));
     found
 }
 
+fn fetch_cover(artist: &str, title: &str, album: Option<&str>) -> Fetch<Vec<u8>> {
+    let Some(id) = release_id(artist, title, album)? else {
+        return Ok(None);
+    };
+    fetch(
+        &format!("https://coverartarchive.org/release/{id}/front-250"),
+        &[],
+    )
+}
+
 /// Busca en MusicBrainz el disco del álbum o, si no se conoce, de la canción.
-fn release_id(artist: &str, title: &str, album: Option<&str>) -> Option<String> {
+fn release_id(artist: &str, title: &str, album: Option<&str>) -> Fetch<String> {
     let artist_q = if artist.is_empty() {
         String::new()
     } else {
@@ -113,35 +127,66 @@ fn release_id(artist: &str, title: &str, album: Option<&str>) -> Option<String> 
             format!("recording:\"{}\"{artist_q}", quote(title)),
         ),
     };
-    let json = get_json(
-        agent()
-            .get(format!("https://musicbrainz.org/ws/2/{endpoint}"))
-            .query("query", &query)
-            .query("fmt", "json")
-            .query("limit", "1"),
-    )?;
+    let Some(json) = fetch_json(
+        &format!("https://musicbrainz.org/ws/2/{endpoint}"),
+        &[("query", &query), ("fmt", "json"), ("limit", "1")],
+    )?
+    else {
+        return Ok(None);
+    };
     let release = match album {
         Some(_) => &json["releases"][0],
         None => &json["recordings"][0]["releases"][0],
     };
-    release["id"].as_str().map(str::to_owned)
+    Ok(release["id"].as_str().map(str::to_owned))
 }
 
 fn quote(s: &str) -> String {
     s.replace('"', "")
 }
 
-fn agent() -> ureq::Agent {
-    ureq::Agent::config_builder()
+fn fetch_json(url: &str, query: &[(&str, &str)]) -> Fetch<Value> {
+    Ok(fetch(url, query)?.and_then(|body| serde_json::from_slice(&body).ok()))
+}
+
+/// GET con reintentos si el servicio está ocupado (503/429). A MusicBrainz
+/// se le hace como mucho una petición por segundo, como pide.
+fn fetch(url: &str, query: &[(&str, &str)]) -> Fetch<Vec<u8>> {
+    let agent: ureq::Agent = ureq::Agent::config_builder()
         .user_agent(USER_AGENT)
         .timeout_global(Some(Duration::from_secs(10)))
         .build()
-        .into()
+        .into();
+    for _ in 0..3 {
+        if url.contains("musicbrainz.org") {
+            wait_for_musicbrainz();
+        }
+        let mut request = agent.get(url);
+        for (k, v) in query {
+            request = request.query(*k, *v);
+        }
+        match request.call() {
+            Ok(mut response) => return response.body_mut().read_to_vec().map(Some).map_err(|_| ()),
+            Err(ureq::Error::StatusCode(404)) => return Ok(None),
+            Err(ureq::Error::StatusCode(429 | 503)) => {
+                std::thread::sleep(Duration::from_millis(1500))
+            }
+            Err(_) => return Err(()),
+        }
+    }
+    Err(())
 }
 
-fn get_json(request: ureq::RequestBuilder<ureq::typestate::WithoutBody>) -> Option<Value> {
-    let text = request.call().ok()?.body_mut().read_to_string().ok()?;
-    serde_json::from_str(&text).ok()
+fn wait_for_musicbrainz() {
+    static LAST: Mutex<Option<Instant>> = Mutex::new(None);
+    let mut last = LAST.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(t) = *last {
+        let gap = Duration::from_millis(1100);
+        if let Some(wait) = gap.checked_sub(t.elapsed()) {
+            std::thread::sleep(wait);
+        }
+    }
+    *last = Some(Instant::now());
 }
 
 fn store(path: &PathBuf, data: &[u8]) {
@@ -273,30 +318,22 @@ mod network_tests {
     #[test]
     #[ignore]
     fn finds_lyrics_and_cover() {
-        let mut t = Track {
-            path: Default::default(),
-            title: "GIGI D'AGOSTINO - L'AMOUR TOUJOURS ( OFFICIAL VIDEO )".into(),
-            artist: "GIGI D'AGOSTINO".into(),
-            album: "Álbum desconocido".into(),
-            disc: 0,
-            number: 0,
-            duration_secs: 242,
-        };
-        let (artist, title) = search_terms(&t);
-        let lyrics = fetch_lyrics(&artist, &title, &t).expect("letra");
+        let lyrics = fetch_lyrics("GIGI D'AGOSTINO", "L'AMOUR TOUJOURS", 242)
+            .expect("red")
+            .expect("letra");
         assert!(lyrics.len() > 50);
-        t.album = "L'amour toujours".into();
-        let id = release_id(&artist, &title, Some(&t.album)).expect("release");
-        let url = format!("https://coverartarchive.org/release/{id}/front-250");
-        let data = agent()
-            .get(&url)
-            .call()
-            .ok()
-            .and_then(|mut r| r.body_mut().read_to_vec().ok());
+        let cover = fetch_cover(
+            "Gigi D'Agostino",
+            "L'amour toujours",
+            Some("L'amour toujours"),
+        )
+        .expect("red")
+        .expect("carátula");
         println!(
-            "lyrics {} bytes, release {id}, cover {:?} bytes",
+            "letra {} bytes, carátula {} bytes",
             lyrics.len(),
-            data.map(|d| d.len())
+            cover.len()
         );
+        assert!(cover.starts_with(&[0xff, 0xd8]), "no es un JPEG");
     }
 }

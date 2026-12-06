@@ -54,6 +54,8 @@ pub fn scan(dir: &Path) -> Vec<Track> {
         .map(|e| read_track(e.path()))
         .collect();
 
+    release_free_memory();
+
     tracks.sort_by(|a, b| {
         let key = |t: &Track| {
             (
@@ -91,7 +93,9 @@ fn read_track(path: &Path) -> Track {
         duration_secs: 0,
     };
 
-    let Ok(file) = lofty::read_from_path(path) else {
+    // Sin carátulas por ahora: evita cargar imágenes en memoria al escanear.
+    let options = lofty::config::ParseOptions::new().read_cover_art(false);
+    let Ok(file) = lofty::probe::Probe::open(path).and_then(|p| p.options(options).read()) else {
         return track;
     };
     track.duration_secs = file.properties().duration().as_secs();
@@ -115,4 +119,16 @@ fn read_track(path: &Path) -> Track {
 /// Formatea segundos como m:ss.
 pub fn format_time(secs: u64) -> String {
     format!("{}:{:02}", secs / 60, secs % 60)
+}
+
+/// Devuelve al sistema la memoria libre que glibc retiene tras el escaneo.
+fn release_free_memory() {
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    {
+        unsafe extern "C" {
+            fn malloc_trim(pad: usize) -> i32;
+        }
+        // SAFETY: malloc_trim solo libera memoria no usada del allocator.
+        unsafe { malloc_trim(0) };
+    }
 }

@@ -25,20 +25,21 @@ use crate::theme::{self, Scheme};
 
 /// Tamaño lógico de las miniaturas (lista y barra) y de la carátula grande.
 const THUMB: i32 = 40;
-const BIG: i32 = 320;
+const BIG: i32 = 440;
 /// Ancho máximo de las listas.
 const LIST_WIDTH: i32 = 1000;
 
 const CSS: &str = "
 .cover { border-radius: 6px; }
 .big-cover { border-radius: 12px; }
-button.big-play { min-width: 48px; min-height: 48px; }
+button.big-play { min-width: 64px; min-height: 64px; }
+button.big-play image { -gtk-icon-size: 24px; }
 scale.thin trough { min-height: 3px; }
 scale.thin slider { min-width: 12px; min-height: 12px; margin: -5px; }
 .lyrics, .lyrics > row { background: none; }
-.lyrics > row { padding: 6px 12px; border-radius: 8px; }
-.lyric { font-size: 1.2em; opacity: 0.55; transition: opacity 200ms; }
-.lyric.current { opacity: 1; font-size: 1.5em; font-weight: 800; color: var(--accent-color); }
+.lyrics > row { padding: 8px 12px; border-radius: 10px; }
+.lyric { font-size: 1.7em; font-weight: 600; opacity: 0.45; transition: opacity 200ms; }
+.lyric.current { opacity: 1; font-size: 2.2em; font-weight: 800; color: var(--accent-color); }
 .queue-row.current { font-weight: 700; color: var(--accent-color); }
 .karaoke-current { color: var(--accent-color); }
 .swatch { min-width: 28px; min-height: 28px; padding: 0; border-radius: 999px; box-shadow: inset 0 0 0 1px rgba(0,0,0,0.15); }
@@ -143,6 +144,7 @@ struct Ui {
     lyrics_scroll: gtk::ScrolledWindow,
     lyrics: RefCell<Vec<Line>>,
     lyric_index: Cell<Option<usize>>,
+    lyric_anim: RefCell<Option<adw::TimedAnimation>>,
     queue_list: gtk::ListBox,
     thumbs: RefCell<HashMap<PathBuf, Option<gdk::Texture>>>,
     thumbs_loading: RefCell<HashSet<PathBuf>>,
@@ -296,6 +298,7 @@ pub fn build_window(app: &adw::Application) {
     lyrics_list.set_valign(gtk::Align::Center);
     let lyrics_scroll = gtk::ScrolledWindow::builder()
         .hscrollbar_policy(gtk::PolicyType::Never)
+        .vscrollbar_policy(gtk::PolicyType::External)
         .child(&lyrics_list)
         .hexpand(true)
         .vexpand(true)
@@ -307,6 +310,7 @@ pub fn build_window(app: &adw::Application) {
     queue_list.set_placeholder(Some(&dim_label("La cola está vacía")));
     let queue_scroll = gtk::ScrolledWindow::builder()
         .hscrollbar_policy(gtk::PolicyType::Never)
+        .vscrollbar_policy(gtk::PolicyType::External)
         .child(&queue_list)
         .vexpand(true)
         .build();
@@ -352,15 +356,14 @@ pub fn build_window(app: &adw::Application) {
 
     // «Reproduciendo ahora»: página completa (carátula y controles a la
     // izquierda, letra o cola a la derecha), como en el diseño.
-    full_widget.set_margin_start(48);
-    full_widget.set_margin_end(48);
-    panel.set_margin_start(48);
+    full_widget.set_margin_start(64);
+    full_widget.set_margin_end(32);
+    panel.set_margin_start(32);
     panel.set_margin_end(32);
     panel.set_margin_top(12);
     panel.set_margin_bottom(12);
     let sheet_content = gtk::Box::new(gtk::Orientation::Horizontal, 0);
     sheet_content.append(&full_widget);
-    sheet_content.append(&gtk::Separator::new(gtk::Orientation::Vertical));
     sheet_content.append(&panel);
     let close_button = icon_button("go-down-symbolic", "Volver a la biblioteca (Esc)");
     let now_header = adw::HeaderBar::new();
@@ -456,6 +459,7 @@ pub fn build_window(app: &adw::Application) {
         lyrics_scroll,
         lyrics: RefCell::default(),
         lyric_index: Cell::new(None),
+        lyric_anim: RefCell::new(None),
         queue_list,
         thumbs: RefCell::default(),
         thumbs_loading: RefCell::default(),
@@ -478,7 +482,7 @@ pub fn build_window(app: &adw::Application) {
     let u = Rc::downgrade(&ui);
     ui.lyrics_scroll.vadjustment().connect_changed(move |_| {
         if let Some(u) = u.upgrade() {
-            scroll_to_lyric(&u);
+            scroll_to_lyric(&u, false);
         }
     });
     let u = Rc::downgrade(&ui);
@@ -720,8 +724,7 @@ impl Controls {
     fn full() -> (Self, gtk::Widget) {
         let c = Self::new(BIG);
         c.cover.add_css_class("big-cover");
-        c.title.add_css_class("title-4");
-        c.artist.add_css_class("caption");
+        c.title.add_css_class("title-2");
         let times = gtk::CenterBox::new();
         times.set_start_widget(Some(&c.position));
         times.set_end_widget(Some(&c.duration));
@@ -1349,20 +1352,39 @@ fn update_lyrics(ui: &Ui, secs: f64) {
         return;
     };
     label.add_css_class("current");
-    scroll_to_lyric(ui);
+    scroll_to_lyric(ui, true);
 }
 
 /// Centra la línea actual en el panel de letra (también al abrir la hoja,
 /// porque con la hoja cerrada el panel no tiene tamaño).
-fn scroll_to_lyric(ui: &Ui) {
+fn scroll_to_lyric(ui: &Ui, animate: bool) {
     let Some(label) = ui.lyric_index.get().and_then(|i| lyric_label(ui, i)) else {
         return;
     };
-    if let Some(point) = label.compute_point(&ui.lyrics_list, &graphene::Point::zero()) {
-        let adj = ui.lyrics_scroll.vadjustment();
-        let center = point.y() as f64 + label.height() as f64 / 2.0;
-        adj.set_value(center - adj.page_size() / 2.0);
+    let Some(point) = label.compute_point(&ui.lyrics_list, &graphene::Point::zero()) else {
+        return;
+    };
+    let adj = ui.lyrics_scroll.vadjustment();
+    let center = point.y() as f64 + label.height() as f64 / 2.0;
+    let target = (center - adj.page_size() / 2.0).clamp(adj.lower(), adj.upper() - adj.page_size());
+    if let Some(old) = ui.lyric_anim.take() {
+        old.skip();
     }
+    if !animate || !ui.lyrics_scroll.is_mapped() {
+        adj.set_value(target);
+        return;
+    }
+    // Desplazamiento suave hasta la nueva línea.
+    let anim = adw::TimedAnimation::builder()
+        .widget(&ui.lyrics_scroll)
+        .value_from(adj.value())
+        .value_to(target)
+        .duration(350)
+        .easing(adw::Easing::EaseOutCubic)
+        .target(&adw::PropertyAnimationTarget::new(&adj, "value"))
+        .build();
+    anim.play();
+    ui.lyric_anim.replace(Some(anim));
 }
 
 fn lyric_label(ui: &Ui, index: usize) -> Option<gtk::Widget> {

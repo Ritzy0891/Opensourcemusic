@@ -601,8 +601,12 @@ impl Controls {
             position,
             duration,
         };
+        // Botón relleno con el color del tema; sin «flat», que lo dejaba
+        // transparente y con el icono del mismo color que el fondo.
+        c.play.remove_css_class("flat");
         c.play.add_css_class("circular");
         c.play.add_css_class("suggested-action");
+        c.play.add_css_class("play");
         set_cover(&c.cover, None);
         c
     }

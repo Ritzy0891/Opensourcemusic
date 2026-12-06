@@ -49,6 +49,8 @@ scale.thin slider { min-width: 12px; min-height: 12px; margin: -5px; }
 .queue-title { font-weight: 700; font-size: 1.1em; }
 .queue .current .queue-title, .queue-playing { color: var(--accent-color); }
 .rank { min-width: 2em; }
+.row-menu > button { opacity: 0; }
+row:hover .row-menu > button, row:focus-within .row-menu > button, .row-menu > button:checked { opacity: 1; }
 .row-title { font-size: 1.15em; font-weight: 600; }
 .row-cover { border-radius: 8px; }
 .karaoke-current { font-weight: 800; line-height: 1.1; }
@@ -920,7 +922,8 @@ fn choose_folder(ui: &Rc<Ui>) {
 
 fn row_factory(ui: &Rc<Ui>) -> gtk::SignalListItemFactory {
     let factory = gtk::SignalListItemFactory::new();
-    factory.connect_setup(|_, item| {
+    let weak = Rc::downgrade(ui);
+    factory.connect_setup(move |_, item| {
         let item = item.downcast_ref::<gtk::ListItem>().unwrap();
 
         let cover = row_cover();
@@ -938,10 +941,24 @@ fn row_factory(ui: &Rc<Ui>) -> gtk::SignalListItemFactory {
         duration.add_css_class("numeric");
 
         let row = song_row_box();
+        let menu = song_menu(&weak, &row);
         append_all(
             &row,
-            &[cover.upcast_ref(), text.upcast_ref(), duration.upcast_ref()],
+            &[
+                cover.upcast_ref(),
+                text.upcast_ref(),
+                duration.upcast_ref(),
+                menu.upcast_ref(),
+            ],
         );
+        // Clic derecho: el mismo menú.
+        let right = gtk::GestureClick::builder().button(3).build();
+        let m = menu.clone();
+        right.connect_pressed(move |g, _, _, _| {
+            g.set_state(gtk::EventSequenceState::Claimed);
+            m.popup();
+        });
+        row.add_controller(right);
         item.set_child(Some(&row));
     });
 
@@ -962,10 +979,59 @@ fn row_factory(ui: &Rc<Ui>) -> gtk::SignalListItemFactory {
         set_label(&title, &track.title);
         set_label(&artist, &track.artist);
         set_label(&duration, &library::format_time(track.duration_secs));
+        row.set_widget_name(&track.path.to_string_lossy());
 
         show_thumb(&ui, cover.downcast_ref().unwrap(), track.path.clone());
     });
     factory
+}
+
+/// Botón ⋮ de una fila (se ve al pasar el ratón): reproducir siguiente o
+/// añadir a la cola. La fila guarda la ruta de su canción en su nombre.
+fn song_menu(ui: &std::rc::Weak<Ui>, row: &gtk::Box) -> gtk::MenuButton {
+    let popover = gtk::Popover::new();
+    popover.add_css_class("menu");
+    let list = gtk::Box::new(gtk::Orientation::Vertical, 0);
+    for (label, next) in [("Reproducir siguiente", true), ("Añadir a la cola", false)] {
+        let b = gtk::Button::builder()
+            .child(&gtk::Label::builder().label(label).xalign(0.0).build())
+            .css_classes(["flat"])
+            .build();
+        let (ui, row, pop) = (ui.clone(), row.downgrade(), popover.clone());
+        b.connect_clicked(move |_| {
+            pop.popdown();
+            if let (Some(ui), Some(row)) = (ui.upgrade(), row.upgrade()) {
+                queue_song(&ui, &PathBuf::from(row.widget_name().as_str()), next);
+            }
+        });
+        list.append(&b);
+    }
+    popover.set_child(Some(&list));
+    gtk::MenuButton::builder()
+        .icon_name("view-more-symbolic")
+        .tooltip_text("Más opciones")
+        .valign(gtk::Align::Center)
+        .css_classes(["flat", "circular", "row-menu"])
+        .popover(&popover)
+        .build()
+}
+
+/// «Reproducir siguiente» (`next`) o «Añadir a la cola».
+fn queue_song(ui: &Rc<Ui>, path: &std::path::Path, next: bool) {
+    let found = (0..ui.store.n_items())
+        .filter_map(|i| ui.store.item(i).and_downcast::<glib::BoxedAnyObject>())
+        .find(|o| o.borrow::<Track>().path == path);
+    let Some(obj) = found else { return };
+    let was_empty = ui.queue.borrow().current().is_none();
+    if next {
+        ui.queue.borrow_mut().play_next(obj);
+    } else {
+        ui.queue.borrow_mut().enqueue(obj);
+    }
+    if was_empty {
+        play_current(ui);
+    }
+    refresh_queue(ui);
 }
 
 fn set_label(widget: &gtk::Widget, text: &str) {

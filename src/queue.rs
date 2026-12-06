@@ -122,6 +122,55 @@ impl<T: Clone + PartialEq> Queue<T> {
         self.current()
     }
 
+    /// Pone `item` justo después de la canción actual (si ya estaba en la
+    /// cola en otro sitio, se mueve). Con la cola vacía, empieza por ella.
+    pub fn play_next(&mut self, item: T) {
+        let Some(pos) = self.pos else {
+            return self.start(vec![item], 0);
+        };
+        if self.items[pos] == item {
+            return;
+        }
+        let pos = self.remove_other(&item, pos);
+        self.items.insert(pos + 1, item.clone());
+        let current = self.items[pos].clone();
+        let at = self.original.iter().position(|t| *t == current);
+        self.original
+            .insert(at.map_or(self.original.len(), |i| i + 1), item);
+    }
+
+    /// Pone `item` al final de la cola (si ya estaba en otro sitio, se mueve).
+    pub fn enqueue(&mut self, item: T) {
+        let Some(pos) = self.pos else {
+            return self.start(vec![item], 0);
+        };
+        if self.items[pos] == item {
+            return;
+        }
+        self.remove_other(&item, pos);
+        self.items.push(item.clone());
+        self.original.push(item);
+    }
+
+    /// Quita `item` de la cola salvo en `pos`; devuelve la nueva `pos`.
+    fn remove_other(&mut self, item: &T, pos: usize) -> usize {
+        let mut pos = pos;
+        let mut i = 0;
+        while i < self.items.len() {
+            if i != pos && self.items[i] == *item {
+                self.items.remove(i);
+                if i < pos {
+                    pos -= 1;
+                }
+            } else {
+                i += 1;
+            }
+        }
+        self.original.retain(|t| t != item);
+        self.pos = Some(pos);
+        pos
+    }
+
     /// Deja la canción actual la primera y baraja el resto.
     fn shuffle_rest(&mut self) {
         if let Some(pos) = self.pos {
@@ -182,5 +231,29 @@ mod tests {
         q.set_shuffle(false);
         assert_eq!(q.current(), Some(&now));
         assert_eq!(q.items(), (0..50).collect::<Vec<_>>().as_slice());
+    }
+
+    #[test]
+    fn play_next_moves_after_current() {
+        let mut q = queue(5);
+        q.jump(1);
+        q.play_next(4);
+        assert_eq!(q.items(), &[0, 1, 4, 2, 3]);
+        assert_eq!(q.current(), Some(&1));
+        q.play_next(0);
+        assert_eq!(q.items(), &[1, 0, 4, 2, 3]);
+        assert_eq!(q.pos(), Some(0));
+        assert_eq!(q.next(false), Some(&0));
+    }
+
+    #[test]
+    fn enqueue_moves_to_end_and_starts_empty_queue() {
+        let mut q = queue(4);
+        q.enqueue(1);
+        assert_eq!(q.items(), &[0, 2, 3, 1]);
+        assert_eq!(q.current(), Some(&0));
+        let mut e = Queue::default();
+        e.enqueue(9);
+        assert_eq!(e.current(), Some(&9));
     }
 }

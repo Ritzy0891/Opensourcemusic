@@ -2,6 +2,7 @@ mod covers;
 mod library;
 mod lyrics;
 mod player;
+mod queue;
 mod ui;
 
 use adw::prelude::*;

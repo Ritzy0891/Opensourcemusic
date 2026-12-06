@@ -15,6 +15,7 @@ use crate::lyrics::{self, Line};
 use crate::mpris;
 use crate::player::{Event, Player};
 use crate::queue::{Queue, Repeat};
+use crate::state::{self, State};
 
 /// Tamaño lógico de las miniaturas (lista y barra) y de la carátula grande.
 const THUMB: i32 = 40;
@@ -50,6 +51,8 @@ struct Ui {
     player: Player,
     bus_watch: RefCell<Option<gst::bus::BusWatchGuard>>,
     queue: RefCell<Queue<glib::BoxedAnyObject>>,
+    /// Si ya se restauró el estado guardado (solo al primer escaneo).
+    restored: Cell<bool>,
     mpris: RefCell<Option<Rc<mpris_server::Player>>>,
     /// Contador para dar a cada reproducción un id de pista MPRIS distinto.
     track_serial: Cell<u64>,
@@ -208,6 +211,7 @@ pub fn build_window(app: &adw::Application) {
         player: Player::new(),
         bus_watch: RefCell::default(),
         queue: RefCell::default(),
+        restored: Cell::new(false),
         mpris: RefCell::default(),
         track_serial: Cell::new(0),
         sheet: sheet.clone(),
@@ -297,6 +301,11 @@ pub fn build_window(app: &adw::Application) {
         });
     }
 
+    let u = ui.clone();
+    window.connect_close_request(move |_| {
+        save_state(&u);
+        glib::Propagation::Proceed
+    });
     connect_player(&ui);
     add_shortcuts(&ui);
     start_mpris(&ui);
@@ -490,6 +499,36 @@ fn load_library(ui: Rc<Ui>) {
             .set_visible_child_name(if tracks.is_empty() { "empty" } else { "list" });
         let items: Vec<_> = tracks.into_iter().map(glib::BoxedAnyObject::new).collect();
         ui.store.splice(0, ui.store.n_items(), &items);
+        if !ui.restored.replace(true) {
+            restore_state(&ui);
+        }
+    });
+}
+
+/// Retoma la última canción en pausa, con su posición, aleatorio y repetir.
+fn restore_state(ui: &Rc<Ui>) {
+    let saved = state::load();
+    set_repeat(ui, saved.repeat);
+    set_shuffle(ui, saved.shuffle);
+    let Some(path) = saved.track else { return };
+    let index = (0..ui.visible.n_items()).find(|&i| {
+        ui.visible
+            .item(i)
+            .and_downcast::<glib::BoxedAnyObject>()
+            .is_some_and(|o| o.borrow::<Track>().path == path)
+    });
+    if let Some(index) = index {
+        start_queue(ui, index as usize, Some(saved.position));
+    }
+}
+
+fn save_state(ui: &Ui) {
+    let queue = ui.queue.borrow();
+    state::save(&State {
+        track: current_path(ui),
+        position: ui.bar.seek.value(),
+        shuffle: queue.shuffle(),
+        repeat: queue.repeat,
     });
 }
 
@@ -703,6 +742,11 @@ fn seek_to(ui: &Ui, secs: f64) {
 
 /// Empieza una cola con lo que se ve en la lista (respeta la búsqueda).
 fn start_from_visible(ui: &Rc<Ui>, pos: usize) {
+    start_queue(ui, pos, None);
+}
+
+/// `resume`: cargar en pausa en esa posición en vez de reproducir.
+fn start_queue(ui: &Rc<Ui>, pos: usize, resume: Option<f64>) {
     let items: Vec<_> = (0..ui.visible.n_items())
         .filter_map(|i| ui.visible.item(i).and_downcast::<glib::BoxedAnyObject>())
         .collect();
@@ -718,11 +762,15 @@ fn start_from_visible(ui: &Rc<Ui>, pos: usize) {
     };
     ui.queue.borrow_mut().start(items, start);
     refresh_queue(ui);
-    play_current(ui);
+    load_current(ui, resume);
 }
 
 /// Reproduce el elemento actual de la cola.
 fn play_current(ui: &Rc<Ui>) {
+    load_current(ui, None);
+}
+
+fn load_current(ui: &Rc<Ui>, resume: Option<f64>) {
     let Some(obj) = ui.queue.borrow().current().cloned() else {
         return;
     };
@@ -736,11 +784,21 @@ fn play_current(ui: &Rc<Ui>) {
     set_cover(&ui.full.cover, None);
     show_lyrics(ui, Vec::new());
     highlight_queue(ui);
-    ui.player.load_and_play(&track.path);
-    ui.track_serial.set(ui.track_serial.get() + 1);
-    if let Some(m) = ui.mpris.borrow().as_ref() {
-        mpris::set_track(m, &track, ui.track_serial.get());
+    match resume {
+        Some(secs) => {
+            ui.player.load_paused(&track.path, secs);
+            for c in [&ui.bar, &ui.full] {
+                c.position.set_label(&library::format_time(secs as u64));
+            }
+        }
+        None => ui.player.load_and_play(&track.path),
     }
+    let serial = ui.track_serial.get() + 1;
+    ui.track_serial.set(serial);
+    if let Some(m) = ui.mpris.borrow().as_ref() {
+        mpris::set_track(m, &track, serial, None);
+    }
+    let track_info = track.clone();
 
     // Carátula grande y letra, fuera del hilo de la interfaz.
     let path = track.path.clone();
@@ -758,6 +816,21 @@ fn play_current(ui: &Rc<Ui>) {
         }
         set_cover(&ui.full.cover, cover.as_ref());
         show_lyrics(&ui, lines);
+        // GNOME necesita la carátula como archivo: la guardamos en la caché
+        // alternando dos nombres para que note el cambio.
+        if let (Some(cover), Some(m)) = (cover, ui.mpris.borrow().as_ref()) {
+            let art = glib::user_cache_dir()
+                .join("opensourcemusic")
+                .join(format!("cover-{}.png", serial % 2));
+            let saved = art
+                .parent()
+                .map(std::fs::create_dir_all)
+                .is_some_and(|r| r.is_ok())
+                && cover.save_to_png(&art).is_ok();
+            if saved {
+                mpris::set_track(m, &track_info, serial, Some(&art));
+            }
+        }
     });
 }
 

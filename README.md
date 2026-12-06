@@ -38,6 +38,13 @@ sudo pacman -S --needed base-devel gtk4 libadwaita \
 cargo run --release
 ```
 
+## Instalar (solo para tu usuario, sin sudo)
+
+```sh
+./install.sh             # compila e instala en ~/.local, con icono y entrada en Actividades
+./install.sh uninstall   # lo quita
+```
+
 ## Atajos de teclado
 
 | Atajo | Acción |
@@ -65,6 +72,8 @@ src/
   lyrics.rs    lectura de letras LRC
   queue.rs     cola, aleatorio y repetir
   mpris.rs     controles de GNOME y teclas multimedia (MPRIS)
+  state.rs     recuerda canción, posición, aleatorio y repetir
+data/          archivo .desktop e icono
   ui.rs        ventana, barra inferior y hoja «Reproduciendo ahora»
 ```
 
@@ -73,7 +82,6 @@ src/
 - Caché JSON de la biblioteca.
 - Pestañas Canciones / Álbumes / Artistas / Top.
 - Karaoke por palabra (enhanced LRC) a pantalla completa.
-- Recordar el estado entre sesiones.
 - Conteo local de reproducciones.
 
 ## Licencia

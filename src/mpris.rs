@@ -20,6 +20,16 @@ pub async fn start() -> Option<Rc<Player>> {
         .can_seek(true)
         .can_control(true)
         .can_raise(true)
+        .desktop_entry(crate::APP_ID)
+        .supported_uri_schemes(["file"])
+        .supported_mime_types([
+            "audio/flac",
+            "audio/x-flac",
+            "audio/ogg",
+            "audio/opus",
+            "audio/mpeg",
+            "audio/x-wav",
+        ])
         .build()
         .await
         .map_err(|e| eprintln!("MPRIS no disponible: {e}"))
@@ -42,7 +52,8 @@ where
     });
 }
 
-pub fn set_track(player: &Rc<Player>, track: &Track, serial: u64) {
+/// `art`: imagen de la carátula ya guardada en disco, si la hay.
+pub fn set_track(player: &Rc<Player>, track: &Track, serial: u64, art: Option<&std::path::Path>) {
     let mut metadata = Metadata::builder()
         .title(track.title.clone())
         .artist([track.artist.clone()])
@@ -55,8 +66,13 @@ pub fn set_track(player: &Rc<Player>, track: &Track, serial: u64) {
     if let Ok(uri) = glib::filename_to_uri(&track.path, None) {
         metadata = metadata.url(uri.as_str());
     }
+    if let Some(uri) = art.and_then(|a| glib::filename_to_uri(a, None).ok()) {
+        metadata = metadata.art_url(uri.as_str());
+    }
     let metadata = metadata.build();
-    player.set_position(Time::ZERO);
+    if art.is_none() {
+        player.set_position(Time::ZERO);
+    }
     spawn(player, |p| async move { p.set_metadata(metadata).await });
 }
 

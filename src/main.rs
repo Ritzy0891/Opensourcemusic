@@ -4,18 +4,20 @@ mod lyrics;
 mod mpris;
 mod player;
 mod queue;
+mod state;
 mod ui;
 
 use adw::prelude::*;
 use gtk::glib;
 
-const APP_ID: &str = "io.github.ritzy0891.Opensourcemusic";
+pub const APP_ID: &str = "io.github.ritzy0891.Opensourcemusic";
 
 fn main() -> glib::ExitCode {
     low_memory_rendering();
     gst::init().expect("No se pudo iniciar GStreamer");
 
     let app = adw::Application::builder().application_id(APP_ID).build();
+    app.connect_startup(|_| gtk::Window::set_default_icon_name(APP_ID));
     app.connect_activate(ui::build_window);
     app.run()
 }

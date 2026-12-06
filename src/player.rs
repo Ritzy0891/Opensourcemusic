@@ -66,6 +66,15 @@ impl Player {
         }
     }
 
+    /// Carga en pausa en `secs` (para retomar donde se dejó).
+    pub fn load_paused(&self, path: &Path, secs: f64) {
+        if let Ok(uri) = glib::filename_to_uri(path, None) {
+            self.play.set_uri(Some(&uri));
+            self.play.pause();
+            self.seek_secs(secs);
+        }
+    }
+
     pub fn play(&self) {
         self.play.play();
     }

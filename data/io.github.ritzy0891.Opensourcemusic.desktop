@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Name=Opensourcemusic
+GenericName=Reproductor de música
+Comment=Reproductor de música local, minimalista y ligero
+Exec=opensourcemusic
+Icon=io.github.ritzy0891.Opensourcemusic
+Terminal=false
+Categories=AudioVideo;Audio;Player;GTK;GNOME;
+Keywords=música;music;reproductor;player;letras;lyrics;
+MimeType=audio/flac;audio/x-flac;audio/ogg;audio/opus;audio/mpeg;audio/x-wav;audio/wav;
+StartupNotify=true

@@ -20,6 +20,7 @@ pub async fn start() -> Option<Rc<Player>> {
         .can_seek(true)
         .can_control(true)
         .can_raise(true)
+        .can_quit(true)
         .desktop_entry(crate::APP_ID)
         .supported_uri_schemes(["file"])
         .supported_mime_types([

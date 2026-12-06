@@ -1006,6 +1006,8 @@ fn start_mpris(ui: &Rc<Ui>) {
         m.connect_next(on(|u| next(u, false)));
         m.connect_previous(on(prev));
         m.connect_raise(on(|u| u.window.present()));
+        // Cerrar la ventana guarda el estado (close-request).
+        m.connect_quit(on(|u| u.window.close()));
         let w = Rc::downgrade(&ui);
         m.connect_seek(move |_, offset| {
             if let Some(u) = w.upgrade() {

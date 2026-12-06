@@ -951,22 +951,13 @@ fn row_factory(ui: &Rc<Ui>) -> gtk::SignalListItemFactory {
         text.append(&title);
         text.append(&artist);
 
-        // Columnas proporcionales: título | álbum | duración.
-        let album = ellipsized();
-        album.set_hexpand(true);
-        album.add_css_class("dim-label");
         let duration = dim_label("");
         duration.add_css_class("numeric");
 
         let row = song_row_box();
         append_all(
             &row,
-            &[
-                cover.upcast_ref(),
-                text.upcast_ref(),
-                album.upcast_ref(),
-                duration.upcast_ref(),
-            ],
+            &[cover.upcast_ref(), text.upcast_ref(), duration.upcast_ref()],
         );
         item.set_child(Some(&row));
     });
@@ -981,14 +972,12 @@ fn row_factory(ui: &Rc<Ui>) -> gtk::SignalListItemFactory {
 
         let cover = row.first_child().unwrap();
         let text = cover.next_sibling().unwrap();
-        let album = text.next_sibling().unwrap();
-        let duration = album.next_sibling().unwrap();
+        let duration = text.next_sibling().unwrap();
         let title = text.first_child().unwrap();
         let artist = title.next_sibling().unwrap();
 
         set_label(&title, &track.title);
         set_label(&artist, &track.artist);
-        set_label(&album, &track.album);
         set_label(&duration, &library::format_time(track.duration_secs));
 
         show_thumb(&ui, cover.downcast_ref().unwrap(), track.path.clone());

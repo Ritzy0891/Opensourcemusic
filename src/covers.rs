@@ -15,6 +15,11 @@ const FOLDER_EXTS: &[&str] = &["jpg", "jpeg", "png", "webp"];
 /// Devuelve la carátula escalada para caber en `size`×`size` píxeles.
 pub fn load(audio: &Path, size: i32) -> Option<gdk::Texture> {
     let data = embedded(audio).or_else(|| from_folder(audio))?;
+    decode(data, size)
+}
+
+/// Decodifica una imagen y la reduce a `size`×`size` como máximo.
+pub fn decode(data: Vec<u8>, size: i32) -> Option<gdk::Texture> {
     let stream = gio::MemoryInputStream::from_bytes(&glib::Bytes::from_owned(data));
     let pixbuf =
         gdk_pixbuf::Pixbuf::from_stream_at_scale(&stream, size, size, true, gio::Cancellable::NONE)

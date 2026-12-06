@@ -4,6 +4,7 @@ mod karaoke;
 mod library;
 mod lyrics;
 mod mpris;
+mod online;
 mod player;
 mod queue;
 mod state;

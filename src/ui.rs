@@ -15,6 +15,7 @@ use crate::karaoke::Karaoke;
 use crate::library::{self, Track};
 use crate::lyrics::{self, Line};
 use crate::mpris;
+use crate::online;
 use crate::player::{Event, Player};
 use crate::queue::{Queue, Repeat};
 use crate::state::{self, State};
@@ -199,6 +200,7 @@ pub fn build_window(app: &adw::Application) {
     folder_button.set_tooltip_text(Some("Elegir carpeta de música"));
     let header = adw::HeaderBar::new();
     header.set_title_widget(Some(&tabs));
+    header.pack_end(&settings_menu());
     header.pack_end(&folder_button);
     let search_button = gtk::ToggleButton::builder()
         .icon_name("system-search-symbolic")
@@ -968,7 +970,7 @@ fn load_current(ui: &Rc<Ui>, resume: Option<f64>) {
     let ui = ui.clone();
     glib::spawn_future_local(async move {
         let p = path.clone();
-        let Ok((cover, lines)) =
+        let Ok((mut cover, lines)) =
             gio::spawn_blocking(move || (covers::load(&p, size), lyrics::load(&p))).await
         else {
             return;
@@ -977,7 +979,35 @@ fn load_current(ui: &Rc<Ui>, resume: Option<f64>) {
             return;
         }
         set_cover(&ui.full.cover, cover.as_ref());
+        let need_lyrics = lines.is_empty();
         show_lyrics(&ui, lines);
+
+        // Lo que falte, de internet (solo si el usuario lo activó).
+        if online::enabled() && (cover.is_none() || need_lyrics) {
+            let t = track_info.clone();
+            let need_cover = cover.is_none();
+            let Ok((online_cover, online_lyrics)) = gio::spawn_blocking(move || {
+                let c = need_cover
+                    .then(|| online::cover(&t).and_then(|d| covers::decode(d, size)))
+                    .flatten();
+                let l = need_lyrics.then(|| online::lyrics(&t)).flatten();
+                (c, l)
+            })
+            .await
+            else {
+                return;
+            };
+            if current_path(&ui).as_ref() != Some(&path) {
+                return;
+            }
+            if let Some(c) = online_cover {
+                set_cover(&ui.full.cover, Some(&c));
+                cover = Some(c);
+            }
+            if let Some(text) = online_lyrics {
+                show_lyrics(&ui, lyrics::parse(&text));
+            }
+        }
         // GNOME necesita la carátula como archivo: la guardamos en la caché
         // alternando dos nombres para que note el cambio.
         if let (Some(cover), Some(m)) = (cover, ui.mpris.borrow().as_ref()) {
@@ -1501,4 +1531,39 @@ fn open_karaoke(ui: &Rc<Ui>) {
     let karaoke = ui.karaoke.get_or_init(|| Karaoke::new(&ui.window));
     karaoke.update(&ui.lyrics.borrow(), ui.bar.seek.value());
     karaoke.present();
+}
+
+/// Menú de opciones: de momento, la búsqueda en internet (apagada por defecto).
+fn settings_menu() -> gtk::MenuButton {
+    let switch = gtk::Switch::builder()
+        .active(online::enabled())
+        .valign(gtk::Align::Center)
+        .build();
+    switch.connect_active_notify(|s| online::set_enabled(s.is_active()));
+    let title = gtk::Label::builder()
+        .label("Buscar letras y carátulas en internet")
+        .xalign(0.0)
+        .build();
+    let detail = gtk::Label::builder()
+        .label("Solo si faltan. Usa LRCLIB y MusicBrainz y\nguarda lo encontrado en tu equipo.")
+        .xalign(0.0)
+        .build();
+    detail.add_css_class("dim-label");
+    detail.add_css_class("caption");
+    let text = gtk::Box::new(gtk::Orientation::Vertical, 2);
+    text.set_hexpand(true);
+    text.append(&title);
+    text.append(&detail);
+    let row = gtk::Box::new(gtk::Orientation::Horizontal, 12);
+    row.set_margin_top(6);
+    row.set_margin_bottom(6);
+    row.set_margin_start(6);
+    row.set_margin_end(6);
+    row.append(&text);
+    row.append(&switch);
+    gtk::MenuButton::builder()
+        .icon_name("open-menu-symbolic")
+        .tooltip_text("Opciones")
+        .popover(&gtk::Popover::builder().child(&row).build())
+        .build()
 }

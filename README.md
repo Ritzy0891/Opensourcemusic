@@ -45,6 +45,14 @@ cargo run --release
 ./install.sh uninstall   # lo quita
 ```
 
+## Búsqueda en internet (opcional, apagada por defecto)
+
+En el menú ☰ puedes activar «Buscar letras y carátulas en internet». Solo se usa
+con la canción que suena y solo si falta la letra o la carátula: letras de
+[LRCLIB](https://lrclib.net) y carátulas de [MusicBrainz](https://musicbrainz.org) /
+Cover Art Archive. Se envía únicamente artista, título, álbum y duración, y lo
+encontrado se guarda en `~/.cache/opensourcemusic` para no volver a pedirlo.
+
 ## Atajos de teclado
 
 | Atajo | Acción |
@@ -72,6 +80,7 @@ src/
   covers.rs    carátulas incrustadas o de la carpeta, escaladas
   lyrics.rs    lectura de letras LRC (también tiempos por palabra)
   karaoke.rs   modo karaoke a pantalla completa
+  online.rs    búsqueda opcional de letras y carátulas (LRCLIB, MusicBrainz)
   queue.rs     cola, aleatorio y repetir
   groups.rs    agrupación por álbum y artista
   stats.rs     conteo local de escuchas para la pestaña Top

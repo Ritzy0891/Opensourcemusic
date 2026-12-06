@@ -32,10 +32,13 @@ const LIST_WIDTH: i32 = 1000;
 const CSS: &str = "
 .cover { border-radius: 6px; }
 .big-cover { border-radius: 12px; }
+button.big-play { min-width: 48px; min-height: 48px; }
+scale.thin trough { min-height: 3px; }
+scale.thin slider { min-width: 12px; min-height: 12px; margin: -5px; }
 .lyrics, .lyrics > row { background: none; }
 .lyrics > row { padding: 6px 12px; border-radius: 8px; }
-.lyric { font-size: 1.25em; opacity: 0.4; transition: opacity 200ms; }
-.lyric.current { opacity: 1; font-weight: 700; color: var(--accent-color); }
+.lyric { font-size: 1.2em; opacity: 0.55; transition: opacity 200ms; }
+.lyric.current { opacity: 1; font-size: 1.5em; font-weight: 800; color: var(--accent-color); }
 .queue-row.current { font-weight: 700; color: var(--accent-color); }
 .karaoke-current { color: var(--accent-color); }
 .swatch { min-width: 28px; min-height: 28px; padding: 0; border-radius: 999px; box-shadow: inset 0 0 0 1px rgba(0,0,0,0.15); }
@@ -47,6 +50,26 @@ const CSS: &str = "
 .swatch.azul { background: linear-gradient(135deg, #edf4fd 50%, #2f6fd1 50%); }
 .swatch.verde { background: linear-gradient(135deg, #edf7f0 50%, #2f8a46 50%); }
 ";
+
+/// Cambia entre la biblioteca y «Reproduciendo ahora» (página completa).
+#[derive(Clone)]
+struct Sheet(gtk::Stack);
+
+impl Sheet {
+    fn is_open(&self) -> bool {
+        self.0.visible_child_name().as_deref() == Some("now")
+    }
+
+    fn set_open(&self, open: bool) {
+        self.0.set_transition_type(if open {
+            gtk::StackTransitionType::OverUp
+        } else {
+            gtk::StackTransitionType::UnderDown
+        });
+        self.0
+            .set_visible_child_name(if open { "now" } else { "library" });
+    }
+}
 
 /// Controles de reproducción. Hay dos juegos: la barra inferior y la hoja.
 struct Controls {
@@ -74,7 +97,7 @@ struct Ui {
     mpris: RefCell<Option<Rc<mpris_server::Player>>>,
     /// Contador para dar a cada reproducción un id de pista MPRIS distinto.
     track_serial: Cell<u64>,
-    sheet: adw::BottomSheet,
+    sheet: Sheet,
     search_bar: gtk::SearchBar,
     playing: Cell<bool>,
     /// Momento (µs monotónicos) del último seek aún sin confirmar.
@@ -270,6 +293,7 @@ pub fn build_window(app: &adw::Application) {
     lyrics_list.set_selection_mode(gtk::SelectionMode::None);
     lyrics_list.set_activate_on_single_click(true);
     lyrics_list.set_placeholder(Some(&dim_label("Sin letra")));
+    lyrics_list.set_valign(gtk::Align::Center);
     let lyrics_scroll = gtk::ScrolledWindow::builder()
         .hscrollbar_policy(gtk::PolicyType::Never)
         .child(&lyrics_list)
@@ -290,7 +314,14 @@ pub fn build_window(app: &adw::Application) {
     // Panel derecho: Letra / Cola.
     let panel_stack = gtk::Stack::new();
     panel_stack.set_transition_type(gtk::StackTransitionType::Crossfade);
-    panel_stack.add_named(&lyrics_scroll, Some("lyrics"));
+    let lyrics_hint = dim_label("Letra sincronizada · toca una línea para saltar a ese momento");
+    lyrics_hint.add_css_class("caption");
+    lyrics_hint.set_xalign(0.0);
+    lyrics_hint.set_margin_start(12);
+    let lyrics_page = gtk::Box::new(gtk::Orientation::Vertical, 8);
+    lyrics_page.append(&lyrics_scroll);
+    lyrics_page.append(&lyrics_hint);
+    panel_stack.add_named(&lyrics_page, Some("lyrics"));
     panel_stack.add_named(&queue_scroll, Some("queue"));
     let panel_tabs = adw::ToggleGroup::new();
     panel_tabs.add_css_class("round");
@@ -305,22 +336,40 @@ pub fn build_window(app: &adw::Application) {
             shown_panel.set_visible_child_name(&name);
         }
     });
-    let karaoke_button = icon_button("view-fullscreen-symbolic", "Karaoke (Ctrl+K)");
-    let panel_top = gtk::CenterBox::new();
-    panel_top.set_center_widget(Some(&panel_tabs));
-    panel_top.set_end_widget(Some(&karaoke_button));
+    let karaoke_button = gtk::Button::builder()
+        .child(
+            &adw::ButtonContent::builder()
+                .icon_name("view-fullscreen-symbolic")
+                .label("Karaoke")
+                .build(),
+        )
+        .tooltip_text("Karaoke (Ctrl+K)")
+        .css_classes(["flat"])
+        .build();
     let panel = gtk::Box::new(gtk::Orientation::Vertical, 12);
     panel.set_hexpand(true);
-    panel.append(&panel_top);
     panel.append(&panel_stack);
 
-    let sheet_content = gtk::Box::new(gtk::Orientation::Horizontal, 32);
-    sheet_content.set_margin_top(24);
-    sheet_content.set_margin_bottom(24);
-    sheet_content.set_margin_start(32);
-    sheet_content.set_margin_end(32);
+    // «Reproduciendo ahora»: página completa (carátula y controles a la
+    // izquierda, letra o cola a la derecha), como en el diseño.
+    full_widget.set_margin_start(48);
+    full_widget.set_margin_end(48);
+    panel.set_margin_start(48);
+    panel.set_margin_end(32);
+    panel.set_margin_top(12);
+    panel.set_margin_bottom(12);
+    let sheet_content = gtk::Box::new(gtk::Orientation::Horizontal, 0);
     sheet_content.append(&full_widget);
+    sheet_content.append(&gtk::Separator::new(gtk::Orientation::Vertical));
     sheet_content.append(&panel);
+    let close_button = icon_button("go-down-symbolic", "Volver a la biblioteca (Esc)");
+    let now_header = adw::HeaderBar::new();
+    now_header.pack_start(&close_button);
+    now_header.set_title_widget(Some(&panel_tabs));
+    now_header.pack_end(&karaoke_button);
+    let now_page = adw::ToolbarView::new();
+    now_page.add_top_bar(&now_header);
+    now_page.set_content(Some(&sheet_content));
 
     // Volumen: botón con un deslizador en la barra inferior.
     let volume = gtk::Scale::with_range(gtk::Orientation::Horizontal, 0.0, 1.0, 0.05);
@@ -338,18 +387,27 @@ pub fn build_window(app: &adw::Application) {
         .unwrap()
         .append(&volume_button);
 
-    let sheet = adw::BottomSheet::new();
-    sheet.set_content(Some(&toolbar));
-    sheet.set_sheet(Some(&crate::fill::FillBin::new(&sheet_content)));
-    sheet.set_bottom_bar(Some(&bar_widget));
-    sheet.set_full_width(true);
+    toolbar.add_bottom_bar(&bar_widget);
+    let pages = gtk::Stack::builder()
+        .transition_type(gtk::StackTransitionType::OverUpDown)
+        .transition_duration(250)
+        .build();
+    pages.add_named(&toolbar, Some("library"));
+    pages.add_named(&now_page, Some("now"));
+    let sheet = Sheet(pages.clone());
+    let open_gesture = gtk::GestureClick::new();
+    let s = sheet.clone();
+    open_gesture.connect_released(move |_, _, _, _| s.set_open(true));
+    bar_widget.add_controller(open_gesture);
+    let s = sheet.clone();
+    close_button.connect_clicked(move |_| s.set_open(false));
 
     let window = adw::ApplicationWindow::builder()
         .application(app)
         .title("Opensourcemusic")
         .default_width(900)
         .default_height(640)
-        .content(&sheet)
+        .content(&pages)
         .build();
 
     let ui = Rc::new(Ui {
@@ -662,33 +720,30 @@ impl Controls {
     fn full() -> (Self, gtk::Widget) {
         let c = Self::new(BIG);
         c.cover.add_css_class("big-cover");
-        c.title.add_css_class("title-3");
-        for l in [&c.title, &c.artist] {
-            l.set_xalign(0.5);
-        }
-        let seek_row = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+        c.title.add_css_class("title-4");
+        c.artist.add_css_class("caption");
+        let times = gtk::CenterBox::new();
+        times.set_start_widget(Some(&c.position));
+        times.set_end_widget(Some(&c.duration));
+        c.seek.add_css_class("thin");
+        c.seek.set_margin_top(12);
+        let middle = gtk::Box::new(gtk::Orientation::Horizontal, 18);
         append_all(
-            &seek_row,
+            &middle,
             &[
-                c.position.upcast_ref(),
-                c.seek.upcast_ref(),
-                c.duration.upcast_ref(),
-            ],
-        );
-        let buttons = gtk::Box::new(gtk::Orientation::Horizontal, 18);
-        buttons.set_halign(gtk::Align::Center);
-        append_all(
-            &buttons,
-            &[
-                c.shuffle.upcast_ref(),
                 c.prev.upcast_ref(),
                 c.play.upcast_ref(),
                 c.next.upcast_ref(),
-                c.repeat.upcast_ref(),
             ],
         );
+        c.play.add_css_class("big-play");
+        let buttons = gtk::CenterBox::new();
+        buttons.set_margin_top(12);
+        buttons.set_start_widget(Some(&c.shuffle));
+        buttons.set_center_widget(Some(&middle));
+        buttons.set_end_widget(Some(&c.repeat));
 
-        let column = gtk::Box::new(gtk::Orientation::Vertical, 8);
+        let column = gtk::Box::new(gtk::Orientation::Vertical, 2);
         column.set_valign(gtk::Align::Center);
         column.set_size_request(BIG, -1);
         append_all(
@@ -697,11 +752,12 @@ impl Controls {
                 c.cover.upcast_ref(),
                 c.title.upcast_ref(),
                 c.artist.upcast_ref(),
-                seek_row.upcast_ref(),
+                c.seek.upcast_ref(),
+                times.upcast_ref(),
                 buttons.upcast_ref(),
             ],
         );
-        c.cover.set_margin_bottom(16);
+        c.cover.set_margin_bottom(20);
         (c, column.upcast())
     }
 }
@@ -1475,6 +1531,17 @@ fn add_shortcuts(ui: &Rc<Ui>) {
     add(
         "<Control>f",
         |u| u.search_bar.set_search_mode(!u.search_bar.is_search_mode()),
+        false,
+    );
+    add(
+        "Escape",
+        |u| {
+            if u.sheet.is_open() {
+                u.sheet.set_open(false)
+            } else {
+                u.search_bar.set_search_mode(false)
+            }
+        },
         false,
     );
     add(

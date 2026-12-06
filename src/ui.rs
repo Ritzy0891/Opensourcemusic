@@ -26,6 +26,8 @@ use crate::theme::{self, Scheme};
 /// Tamaño lógico de las miniaturas (lista y barra) y de la carátula grande.
 const THUMB: i32 = 40;
 const BIG: i32 = 720;
+/// Miniaturas de la cola (reutilizan la caché de la lista).
+const QUEUE_THUMB: i32 = 48;
 /// Ancho máximo de las listas.
 const LIST_WIDTH: i32 = 1000;
 
@@ -41,7 +43,11 @@ scale.thin slider { min-width: 12px; min-height: 12px; margin: -5px; }
 .lyrics > row { padding: 8px 12px; border-radius: 10px; }
 .lyric { font-size: 1.7em; font-weight: 600; opacity: 0.45; transition: opacity 200ms; }
 .lyric.current { opacity: 1; font-size: 2.2em; font-weight: 800; color: var(--accent-color); }
-.queue-row.current { font-weight: 700; color: var(--accent-color); }
+.queue > row { padding: 2px 6px; border-radius: 12px; background: none; }
+.queue > row:hover { background-color: alpha(currentColor, 0.06); }
+.queue .cover { border-radius: 8px; }
+.queue-title { font-weight: 700; font-size: 1.1em; }
+.queue .current .queue-title, .queue-playing { color: var(--accent-color); }
 .karaoke-current { color: var(--accent-color); }
 .swatch { min-width: 28px; min-height: 28px; padding: 0; border-radius: 999px; box-shadow: inset 0 0 0 1px rgba(0,0,0,0.15); }
 .swatch:checked { outline: 2px solid var(--window-fg-color); outline-offset: 2px; }
@@ -145,7 +151,8 @@ struct Ui {
     lyrics: RefCell<Vec<Line>>,
     lyric_index: Cell<Option<usize>>,
     lyric_anim: RefCell<Option<adw::TimedAnimation>>,
-    queue_list: gtk::ListBox,
+    queue_list: gtk::ListView,
+    queue_store: gio::ListStore,
     thumbs: RefCell<HashMap<PathBuf, Option<gdk::Texture>>>,
     thumbs_loading: RefCell<HashSet<PathBuf>>,
     thumb_waiters: RefCell<HashMap<PathBuf, Vec<glib::WeakRef<gtk::Image>>>>,
@@ -304,10 +311,15 @@ pub fn build_window(app: &adw::Application) {
         .vexpand(true)
         .build();
 
-    let queue_list = gtk::ListBox::new();
-    queue_list.add_css_class("lyrics");
-    queue_list.set_selection_mode(gtk::SelectionMode::None);
-    queue_list.set_placeholder(Some(&dim_label("La cola está vacía")));
+    // Cola: lista virtual con miniatura, título y artista (como la biblioteca).
+    let queue_store = gio::ListStore::new::<glib::BoxedAnyObject>();
+    let queue_list = gtk::ListView::new(
+        Some(gtk::NoSelection::new(Some(queue_store.clone()))),
+        None::<gtk::ListItemFactory>,
+    );
+    queue_list.set_single_click_activate(true);
+    queue_list.add_css_class("navigation-sidebar");
+    queue_list.add_css_class("queue");
     let queue_scroll = gtk::ScrolledWindow::builder()
         .hscrollbar_policy(gtk::PolicyType::Never)
         .vscrollbar_policy(gtk::PolicyType::External)
@@ -448,6 +460,7 @@ pub fn build_window(app: &adw::Application) {
         lyric_index: Cell::new(None),
         lyric_anim: RefCell::new(None),
         queue_list,
+        queue_store,
         thumbs: RefCell::default(),
         thumbs_loading: RefCell::default(),
         thumb_waiters: RefCell::default(),
@@ -562,9 +575,16 @@ pub fn build_window(app: &adw::Application) {
     });
     search_bar.set_key_capture_widget(Some(&window));
     let u = ui.clone();
-    ui.queue_list.connect_row_activated(move |_, row| {
-        u.queue.borrow_mut().jump(row.index() as usize);
+    ui.queue_list.connect_activate(move |_, pos| {
+        u.queue.borrow_mut().jump(pos as usize);
         play_current(&u);
+    });
+    ui.queue_list.set_factory(Some(&queue_factory(&ui)));
+    let u = Rc::downgrade(&ui);
+    panel_tabs.connect_active_name_notify(move |t| {
+        if let (Some(u), Some("queue")) = (u.upgrade(), t.active_name().as_deref()) {
+            scroll_queue(&u);
+        }
     });
     let u = ui.clone();
     folder_button.connect_clicked(move |_| choose_folder(&u));
@@ -1177,6 +1197,7 @@ fn load_current(ui: &Rc<Ui>, resume: Option<f64>) {
     ui.full.show_cover(None);
     show_lyrics(ui, Vec::new());
     highlight_queue(ui);
+    scroll_queue(ui);
     // Al retomar pasado el umbral, esa escucha ya se contó en su día.
     ui.counted.set(resume.is_some_and(|s| s >= 30.0));
     match resume {
@@ -1261,33 +1282,100 @@ fn load_current(ui: &Rc<Ui>, resume: Option<f64>) {
 
 /// Rehace la lista del panel «Cola».
 fn refresh_queue(ui: &Ui) {
-    ui.queue_list.remove_all();
-    for obj in ui.queue.borrow().items() {
-        let track = obj.borrow::<Track>();
-        let label = gtk::Label::builder()
-            .label(format!("{} · {}", track.title, track.artist))
-            .xalign(0.0)
-            .ellipsize(gtk::pango::EllipsizeMode::End)
-            .build();
-        label.add_css_class("queue-row");
-        ui.queue_list.append(&label);
-    }
+    let items: Vec<glib::Object> = ui
+        .queue
+        .borrow()
+        .items()
+        .iter()
+        .map(|o| o.clone().upcast())
+        .collect();
+    ui.queue_store.splice(0, ui.queue_store.n_items(), &items);
     highlight_queue(ui);
+    scroll_queue(ui);
 }
 
+/// Marca la canción que suena en las filas visibles de la cola.
 fn highlight_queue(ui: &Ui) {
     let pos = ui.queue.borrow().pos();
-    let mut i = 0;
-    while let Some(row) = ui.queue_list.row_at_index(i) {
-        if let Some(label) = row.child() {
-            if Some(i as usize) == pos {
-                label.add_css_class("current");
-            } else {
-                label.remove_css_class("current");
-            }
+    let mut child = ui.queue_list.first_child();
+    while let Some(item) = child {
+        if let Some(row) = item.first_child() {
+            let index = row.widget_name().parse::<usize>().ok();
+            mark_queue_row(&row, index.is_some() && index == pos);
         }
-        i += 1;
+        child = item.next_sibling();
     }
+}
+
+fn mark_queue_row(row: &gtk::Widget, current: bool) {
+    if current {
+        row.add_css_class("current");
+    } else {
+        row.remove_css_class("current");
+    }
+    if let Some(icon) = row.last_child() {
+        icon.set_visible(current);
+    }
+}
+
+fn scroll_queue(ui: &Ui) {
+    let pos = ui.queue.borrow().pos();
+    if let Some(pos) = pos.filter(|&p| (p as u32) < ui.queue_store.n_items()) {
+        ui.queue_list
+            .scroll_to(pos as u32, gtk::ListScrollFlags::NONE, None);
+    }
+}
+
+fn queue_factory(ui: &Rc<Ui>) -> gtk::SignalListItemFactory {
+    let factory = gtk::SignalListItemFactory::new();
+    factory.connect_setup(|_, item| {
+        let item = item.downcast_ref::<gtk::ListItem>().unwrap();
+        let cover = gtk::Image::builder()
+            .pixel_size(QUEUE_THUMB)
+            .overflow(gtk::Overflow::Hidden)
+            .build();
+        cover.add_css_class("cover");
+        let title = ellipsized();
+        title.add_css_class("queue-title");
+        let artist = ellipsized();
+        artist.add_css_class("dim-label");
+        let text = gtk::Box::new(gtk::Orientation::Vertical, 2);
+        text.set_hexpand(true);
+        text.set_valign(gtk::Align::Center);
+        text.append(&title);
+        text.append(&artist);
+        let playing = gtk::Image::from_icon_name("media-playback-start-symbolic");
+        playing.add_css_class("queue-playing");
+        playing.set_visible(false);
+        let row = gtk::Box::new(gtk::Orientation::Horizontal, 16);
+        row.set_margin_top(6);
+        row.set_margin_bottom(6);
+        row.set_margin_start(6);
+        row.set_margin_end(12);
+        append_all(
+            &row,
+            &[cover.upcast_ref(), text.upcast_ref(), playing.upcast_ref()],
+        );
+        item.set_child(Some(&row));
+    });
+    let ui = Rc::downgrade(ui);
+    factory.connect_bind(move |_, item| {
+        let Some(ui) = ui.upgrade() else { return };
+        let item = item.downcast_ref::<gtk::ListItem>().unwrap();
+        let obj = item.item().and_downcast::<glib::BoxedAnyObject>().unwrap();
+        let track = obj.borrow::<Track>();
+        let row = item.child().unwrap();
+        let cover = row.first_child().unwrap();
+        let text = cover.next_sibling().unwrap();
+        let title = text.first_child().unwrap();
+        set_label(&title, &track.title);
+        set_label(&title.next_sibling().unwrap(), &track.artist);
+        row.set_widget_name(&item.position().to_string());
+        let current = ui.queue.borrow().pos() == Some(item.position() as usize);
+        mark_queue_row(&row, current);
+        show_thumb(&ui, cover.downcast_ref().unwrap(), track.path.clone());
+    });
+    factory
 }
 
 fn set_shuffle(ui: &Ui, on: bool) {

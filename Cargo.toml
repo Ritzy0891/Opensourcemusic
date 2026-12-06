@@ -18,6 +18,7 @@ ureq = "3"
 serde_json = "1"
 
 [profile.release]
-lto = true
+# "thin": casi el mismo binario, pero el enlazado usa mucha menos RAM.
+lto = "thin"
 codegen-units = 1
 strip = true

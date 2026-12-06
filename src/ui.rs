@@ -53,6 +53,8 @@ struct Ui {
     queue: RefCell<Queue<glib::BoxedAnyObject>>,
     /// Si ya se restauró el estado guardado (solo al primer escaneo).
     restored: Cell<bool>,
+    /// Posición restaurada pendiente de aplicar a la barra cuando se sepa la duración.
+    resume_at: Cell<Option<f64>>,
     mpris: RefCell<Option<Rc<mpris_server::Player>>>,
     /// Contador para dar a cada reproducción un id de pista MPRIS distinto.
     track_serial: Cell<u64>,
@@ -212,6 +214,7 @@ pub fn build_window(app: &adw::Application) {
         bus_watch: RefCell::default(),
         queue: RefCell::default(),
         restored: Cell::new(false),
+        resume_at: Cell::new(None),
         mpris: RefCell::default(),
         track_serial: Cell::new(0),
         sheet: sheet.clone(),
@@ -526,7 +529,7 @@ fn save_state(ui: &Ui) {
     let queue = ui.queue.borrow();
     state::save(&State {
         track: current_path(ui),
-        position: ui.bar.seek.value(),
+        position: ui.resume_at.get().unwrap_or_else(|| ui.bar.seek.value()),
         shuffle: queue.shuffle(),
         repeat: queue.repeat,
     });
@@ -702,6 +705,16 @@ fn connect_player(ui: &Rc<Ui>) {
                     c.seek.set_range(0.0, secs.max(1) as f64);
                     c.duration.set_label(&library::format_time(secs));
                 }
+                // Al retomar en pausa no llegan posiciones: la ponemos a mano.
+                if let Some(pos) = u.resume_at.take() {
+                    for c in [&u.bar, &u.full] {
+                        c.seek.set_value(pos);
+                    }
+                    update_lyrics(&u, pos);
+                    if let Some(m) = u.mpris.borrow().as_ref() {
+                        mpris::set_position(m, pos);
+                    }
+                }
             }
             Event::Playing(playing) => {
                 u.playing.set(playing);
@@ -787,6 +800,7 @@ fn load_current(ui: &Rc<Ui>, resume: Option<f64>) {
     match resume {
         Some(secs) => {
             ui.player.load_paused(&track.path, secs);
+            ui.resume_at.set(Some(secs));
             for c in [&ui.bar, &ui.full] {
                 c.position.set_label(&library::format_time(secs as u64));
             }
@@ -1034,7 +1048,27 @@ fn start_mpris(ui: &Rc<Ui>) {
             }
         });
         ui.mpris.replace(Some(m));
+        sync_mpris(&ui);
     });
+}
+
+/// Publica en MPRIS el estado actual (p. ej. la canción restaurada antes de
+/// que el servicio D-Bus estuviera listo).
+fn sync_mpris(ui: &Ui) {
+    let Some(m) = ui.mpris.borrow().clone() else {
+        return;
+    };
+    let queue = ui.queue.borrow();
+    mpris::set_shuffle(&m, queue.shuffle());
+    mpris::set_repeat(&m, queue.repeat);
+    if let Some(obj) = queue.current() {
+        mpris::set_track(&m, &obj.borrow::<Track>(), ui.track_serial.get(), None);
+        mpris::set_playing(&m, ui.playing.get());
+        mpris::set_position(
+            &m,
+            ui.resume_at.get().unwrap_or_else(|| ui.bar.seek.value()),
+        );
+    }
 }
 
 /// Atajos de teclado. Espacio y las flechas no actúan mientras se escribe.

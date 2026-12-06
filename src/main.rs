@@ -10,6 +10,7 @@ mod playlists;
 mod queue;
 mod state;
 mod stats;
+mod theme;
 mod ui;
 
 use adw::prelude::*;

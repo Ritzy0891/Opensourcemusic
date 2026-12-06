@@ -21,20 +21,30 @@ use crate::playlists::{self, Playlist};
 use crate::queue::{Queue, Repeat};
 use crate::state::{self, State};
 use crate::stats;
+use crate::theme::{self, Scheme};
 
 /// Tamaño lógico de las miniaturas (lista y barra) y de la carátula grande.
 const THUMB: i32 = 40;
 const BIG: i32 = 320;
 
 const CSS: &str = "
-:root { --accent-bg-color: var(--window-fg-color); --accent-color: var(--window-fg-color); }
 .cover { border-radius: 6px; }
 .big-cover { border-radius: 12px; }
 .lyrics, .lyrics > row { background: none; }
 .lyrics > row { padding: 6px 12px; border-radius: 8px; }
 .lyric { font-size: 1.25em; opacity: 0.4; transition: opacity 200ms; }
-.lyric.current { opacity: 1; font-weight: 700; }
-.queue-row.current { font-weight: 700; }
+.lyric.current { opacity: 1; font-weight: 700; color: var(--accent-color); }
+.queue-row.current { font-weight: 700; color: var(--accent-color); }
+.karaoke-current { color: var(--accent-color); }
+.swatch { min-width: 26px; min-height: 26px; padding: 0; border-radius: 999px; box-shadow: inset 0 0 0 1px alpha(currentColor, 0.15); }
+.swatch:checked { outline: 2px solid var(--window-fg-color); outline-offset: 2px; }
+.swatch.mono { background: linear-gradient(135deg, #ffffff 50%, #1c1c1c 50%); }
+.swatch.rosa { background: #e0609a; }
+.swatch.morado { background: #9141ac; }
+.swatch.azul { background: #3584e4; }
+.swatch.verde { background: #3a944a; }
+.swatch.naranja { background: #ed5b00; }
+.swatch.sistema { background: conic-gradient(#e62d42, #c88800, #3a944a, #2190a4, #3584e4, #9141ac, #d56199, #e62d42); }
 .rank { min-width: 2em; }
 .karaoke-current { font-size: 3em; font-weight: 800; }
 .karaoke-side { font-size: 1.6em; opacity: 0.4; }
@@ -550,6 +560,7 @@ pub fn build_window(app: &adw::Application) {
 }
 
 fn load_css() {
+    theme::init();
     let provider = gtk::CssProvider::new();
     provider.load_from_string(CSS);
     gtk::style_context_add_provider_for_display(
@@ -596,6 +607,7 @@ impl Controls {
             duration,
         };
         c.play.add_css_class("circular");
+        c.play.add_css_class("suggested-action");
         set_cover(&c.cover, None);
         c
     }
@@ -1716,11 +1728,74 @@ fn settings_menu() -> gtk::MenuButton {
     row.set_margin_end(6);
     row.append(&text);
     row.append(&switch);
+    let content = gtk::Box::new(gtk::Orientation::Vertical, 6);
+    content.append(&appearance_section());
+    content.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
+    content.append(&row);
     gtk::MenuButton::builder()
         .icon_name("open-menu-symbolic")
         .tooltip_text("Opciones")
-        .popover(&gtk::Popover::builder().child(&row).build())
+        .popover(&gtk::Popover::builder().child(&content).build())
         .build()
+}
+
+/// Color de acento (círculos) y modo claro/oscuro; se guardan al cambiar.
+fn appearance_section() -> gtk::Box {
+    let current = theme::current();
+    let swatches = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+    swatches.set_halign(gtk::Align::Center);
+    let mut first: Option<gtk::ToggleButton> = None;
+    for &(id, name, _) in theme::ACCENTS {
+        let b = gtk::ToggleButton::builder()
+            .tooltip_text(name)
+            .css_classes(["swatch", id])
+            .valign(gtk::Align::Center)
+            .build();
+        b.update_property(&[gtk::accessible::Property::Label(name)]);
+        if let Some(f) = &first {
+            b.set_group(Some(f));
+        } else {
+            first = Some(b.clone());
+        }
+        b.set_active(current.accent == id);
+        b.connect_toggled(move |b| {
+            if b.is_active() {
+                let mut t = theme::current();
+                t.accent = id.into();
+                theme::set(t);
+            }
+        });
+        swatches.append(&b);
+    }
+
+    let scheme = adw::ToggleGroup::new();
+    scheme.add_css_class("round");
+    for (s, label) in [
+        (Scheme::System, "Sistema"),
+        (Scheme::Light, "Claro"),
+        (Scheme::Dark, "Oscuro"),
+    ] {
+        scheme.add(adw::Toggle::builder().name(s.id()).label(label).build());
+    }
+    scheme.set_active_name(Some(current.scheme.id()));
+    scheme.connect_active_name_notify(|g| {
+        if let Some(name) = g.active_name() {
+            let mut t = theme::current();
+            t.scheme = Scheme::from_id(&name);
+            theme::set(t);
+        }
+    });
+
+    let title = gtk::Label::builder().label("Color").xalign(0.0).build();
+    title.add_css_class("heading");
+    let section = gtk::Box::new(gtk::Orientation::Vertical, 10);
+    section.set_margin_top(6);
+    section.set_margin_start(6);
+    section.set_margin_end(6);
+    section.append(&title);
+    section.append(&swatches);
+    section.append(&scheme);
+    section
 }
 
 fn set_volume(ui: &Ui, level: f64) {

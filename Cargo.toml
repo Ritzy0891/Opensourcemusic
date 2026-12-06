@@ -1,0 +1,20 @@
+[package]
+name = "opensourcemusic"
+version = "0.1.0"
+edition = "2024"
+license = "GPL-3.0-or-later"
+description = "Reproductor de música local, minimalista y ligero, para GNOME"
+repository = "https://github.com/Ritzy0891/Opensourcemusic"
+
+[dependencies]
+gtk = { package = "gtk4", version = "0.11" }
+adw = { package = "libadwaita", version = "0.9", features = ["v1_5"] }
+gst = { package = "gstreamer", version = "0.25" }
+gst-play = { package = "gstreamer-play", version = "0.25" }
+lofty = "0.26"
+walkdir = "2"
+
+[profile.release]
+lto = true
+codegen-units = 1
+strip = true

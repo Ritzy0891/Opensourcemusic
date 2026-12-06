@@ -23,6 +23,7 @@ pub fn decode(data: Vec<u8>, size: i32) -> Option<gdk::Texture> {
     let stream = gio::MemoryInputStream::from_bytes(&glib::Bytes::from_owned(data));
     let pixbuf =
         gdk_pixbuf::Pixbuf::from_stream_at_scale(&stream, size, size, true, gio::Cancellable::NONE)
+            .map_err(|e| eprintln!("No se pudo leer una carátula: {e}"))
             .ok()?;
     #[allow(deprecated)]
     Some(gdk::Texture::for_pixbuf(&pixbuf))
@@ -59,4 +60,34 @@ fn from_folder(audio: &Path) -> Option<Vec<u8>> {
                 .map(move |e| dir.join(format!("{n}.{e}")))
         })
         .find_map(|p| std::fs::read(p).ok())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use gtk::prelude::*;
+
+    /// Diagnóstico con un archivo real:
+    /// `COVER_FILE=/ruta/cancion.opus cargo test cover_of_file -- --ignored --nocapture`
+    #[test]
+    #[ignore]
+    fn cover_of_file() {
+        let path = std::path::PathBuf::from(std::env::var("COVER_FILE").expect("COVER_FILE"));
+        let data = embedded(&path);
+        println!(
+            "incrustada: {:?} bytes, cabecera {:02x?}",
+            data.as_ref().map(Vec::len),
+            data.as_ref().map(|d| &d[..d.len().min(12)])
+        );
+        let file = lofty::read_from_path(&path).expect("lofty");
+        for tag in file.tags() {
+            println!(
+                "etiqueta {:?}: {} imágenes",
+                tag.tag_type(),
+                tag.pictures().len()
+            );
+        }
+        let texture = data.and_then(|d| decode(d, 80));
+        println!("textura: {:?}", texture.map(|t| (t.width(), t.height())));
+    }
 }

@@ -6,6 +6,7 @@ mod mpris;
 mod player;
 mod queue;
 mod state;
+mod stats;
 mod ui;
 
 use adw::prelude::*;

@@ -17,6 +17,7 @@ use crate::mpris;
 use crate::player::{Event, Player};
 use crate::queue::{Queue, Repeat};
 use crate::state::{self, State};
+use crate::stats;
 
 /// Tamaño lógico de las miniaturas (lista y barra) y de la carátula grande.
 const THUMB: i32 = 40;
@@ -31,6 +32,7 @@ const CSS: &str = "
 .lyric { font-size: 1.25em; opacity: 0.4; transition: opacity 200ms; }
 .lyric.current { opacity: 1; font-weight: 700; }
 .queue-row.current { font-weight: 700; }
+.rank { min-width: 2em; }
 ";
 
 /// Controles de reproducción. Hay dos juegos: la barra inferior y la hoja.
@@ -79,6 +81,11 @@ struct Ui {
     groups_store: gio::ListStore,
     /// De qué tipo son los grupos construidos (None: hay que rehacerlos).
     groups_kind: Cell<Option<Kind>>,
+    top_period: adw::ToggleGroup,
+    top_list: gtk::ListBox,
+    top_items: RefCell<Vec<glib::BoxedAnyObject>>,
+    /// Si la canción actual ya se contó como escuchada.
+    counted: Cell<bool>,
     bar: Controls,
     full: Controls,
     lyrics_list: gtk::ListBox,
@@ -147,12 +154,37 @@ pub fn build_window(app: &adw::Application) {
     stack.add_named(&songs_page, Some("list"));
     stack.add_named(&groups_scrolled, Some("groups"));
 
+    // Pestaña Top: periodo + ranking.
+    let top_period = adw::ToggleGroup::new();
+    top_period.add_css_class("flat");
+    top_period.set_halign(gtk::Align::Center);
+    for (name, label) in [("week", "Semana"), ("month", "Mes"), ("all", "Siempre")] {
+        top_period.add(adw::Toggle::builder().name(name).label(label).build());
+    }
+    top_period.set_active_name(Some("week"));
+    let top_list = gtk::ListBox::new();
+    top_list.add_css_class("navigation-sidebar");
+    top_list.set_selection_mode(gtk::SelectionMode::None);
+    top_list.set_placeholder(Some(&dim_label("Aún no hay escuchas en este periodo")));
+    let top_page = gtk::Box::new(gtk::Orientation::Vertical, 6);
+    top_page.set_margin_top(6);
+    top_page.append(&top_period);
+    top_page.append(
+        &gtk::ScrolledWindow::builder()
+            .hscrollbar_policy(gtk::PolicyType::Never)
+            .child(&top_list)
+            .vexpand(true)
+            .build(),
+    );
+    stack.add_named(&top_page, Some("top"));
+
     let tabs = adw::ToggleGroup::new();
     tabs.add_css_class("flat");
     for (name, label) in [
         ("songs", "Canciones"),
         ("albums", "Álbumes"),
         ("artists", "Artistas"),
+        ("top", "Top"),
     ] {
         tabs.add(adw::Toggle::builder().name(name).label(label).build());
     }
@@ -283,6 +315,10 @@ pub fn build_window(app: &adw::Application) {
         group_title,
         groups_store,
         groups_kind: Cell::new(None),
+        top_period: top_period.clone(),
+        top_list: top_list.clone(),
+        top_items: RefCell::default(),
+        counted: Cell::new(false),
         bar,
         full,
         lyrics_list,
@@ -308,6 +344,13 @@ pub fn build_window(app: &adw::Application) {
         }
     });
     groups_list.set_factory(Some(&group_factory(&ui)));
+    let u = ui.clone();
+    top_period.connect_active_name_notify(move |_| refresh_top(&u));
+    let u = ui.clone();
+    top_list.connect_row_activated(move |_, row| {
+        let items = u.top_items.borrow().clone();
+        start_list(&u, items, row.index() as usize, None);
+    });
     let u = ui.clone();
     groups_list.connect_activate(move |_, pos| open_group(&u, pos));
     let u = ui.clone();
@@ -785,6 +828,7 @@ fn connect_player(ui: &Rc<Ui>) {
                 if let Some(m) = u.mpris.borrow().as_ref() {
                     mpris::set_position(m, secs);
                 }
+                count_play(&u, secs);
             }
             Event::Duration(secs) => {
                 for c in [&u.bar, &u.full] {
@@ -859,6 +903,10 @@ fn start_queue(ui: &Rc<Ui>, pos: usize, resume: Option<f64>) {
     } else {
         pos
     };
+    start_list(ui, items, start, resume);
+}
+
+fn start_list(ui: &Rc<Ui>, items: Vec<glib::BoxedAnyObject>, start: usize, resume: Option<f64>) {
     ui.queue.borrow_mut().start(items, start);
     refresh_queue(ui);
     load_current(ui, resume);
@@ -883,6 +931,8 @@ fn load_current(ui: &Rc<Ui>, resume: Option<f64>) {
     set_cover(&ui.full.cover, None);
     show_lyrics(ui, Vec::new());
     highlight_queue(ui);
+    // Al retomar pasado el umbral, esa escucha ya se contó en su día.
+    ui.counted.set(resume.is_some_and(|s| s >= 30.0));
     match resume {
         Some(secs) => {
             ui.player.load_paused(&track.path, secs);
@@ -1244,6 +1294,10 @@ fn show_view(ui: &Rc<Ui>) {
             build_groups(ui, kind);
             ui.stack.set_visible_child_name("groups");
         }
+        (None, _) if ui.tabs.active_name().as_deref() == Some("top") => {
+            refresh_top(ui);
+            ui.stack.set_visible_child_name("top");
+        }
         (None, _) => ui.stack.set_visible_child_name("list"),
     }
 }
@@ -1357,4 +1411,71 @@ fn group_factory(ui: &Rc<Ui>) -> gtk::SignalListItemFactory {
         }
     });
     factory
+}
+
+/// Cuenta la canción como escuchada al pasar 30 s (o la mitad si es corta).
+fn count_play(ui: &Ui, secs: f64) {
+    if ui.counted.get() || !ui.playing.get() {
+        return;
+    }
+    let queue = ui.queue.borrow();
+    let Some(obj) = queue.current() else { return };
+    let track = obj.borrow::<Track>();
+    let threshold = (track.duration_secs as f64 / 2.0).clamp(1.0, 30.0);
+    if secs >= threshold {
+        ui.counted.set(true);
+        stats::record(&track.path);
+    }
+}
+
+/// Rehace el ranking de la pestaña Top (solo cuando está a la vista).
+fn refresh_top(ui: &Rc<Ui>) {
+    let days = match ui.top_period.active_name().as_deref() {
+        Some("week") => Some(7),
+        Some("month") => Some(30),
+        _ => None,
+    };
+    let by_path: HashMap<PathBuf, glib::BoxedAnyObject> = (0..ui.store.n_items())
+        .filter_map(|i| ui.store.item(i).and_downcast::<glib::BoxedAnyObject>())
+        .map(|o| {
+            let path = o.borrow::<Track>().path.clone();
+            (path, o)
+        })
+        .collect();
+    let ranked: Vec<_> = stats::top(days, 50)
+        .into_iter()
+        .filter_map(|(path, n)| Some((by_path.get(&path)?.clone(), n)))
+        .collect();
+
+    ui.top_list.remove_all();
+    for (i, (obj, n)) in ranked.iter().enumerate() {
+        let track = obj.borrow::<Track>();
+        let rank = dim_label(&(i + 1).to_string());
+        rank.add_css_class("numeric");
+        rank.add_css_class("rank");
+        let title = ellipsized();
+        title.set_label(&track.title);
+        let artist = ellipsized();
+        artist.set_label(&track.artist);
+        artist.add_css_class("dim-label");
+        artist.add_css_class("caption");
+        let text = gtk::Box::new(gtk::Orientation::Vertical, 2);
+        text.set_hexpand(true);
+        text.append(&title);
+        text.append(&artist);
+        let count = dim_label(&format!("{n} {}", if *n == 1 { "vez" } else { "veces" }));
+        count.add_css_class("numeric");
+        let row = gtk::Box::new(gtk::Orientation::Horizontal, 12);
+        row.set_margin_top(4);
+        row.set_margin_bottom(4);
+        row.set_margin_start(6);
+        row.set_margin_end(6);
+        append_all(
+            &row,
+            &[rank.upcast_ref(), text.upcast_ref(), count.upcast_ref()],
+        );
+        ui.top_list.append(&row);
+    }
+    ui.top_items
+        .replace(ranked.into_iter().map(|(o, _)| o).collect());
 }

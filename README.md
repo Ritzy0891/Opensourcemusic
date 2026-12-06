@@ -2,7 +2,7 @@
 
 Reproductor de música local, minimalista y ligero, para GNOME. Escrito en Rust con GTK4/libadwaita y GStreamer.
 
-> Estado: primeras iteraciones. Lista de canciones con carátulas, reproducción, vista «Reproduciendo ahora» con letra `.lrc` sincronizada (clic en una línea para saltar), cola con aleatorio y repetir, búsqueda (empieza a escribir) y pestañas Canciones, Álbumes y Artistas. La carpeta de música se elige con el botón de la barra superior.
+> Estado: primeras iteraciones. Lista de canciones con carátulas, reproducción, vista «Reproduciendo ahora» con letra `.lrc` sincronizada (clic en una línea para saltar), cola con aleatorio y repetir, búsqueda (empieza a escribir) y pestañas Canciones, Álbumes, Artistas y Top (más escuchadas por semana, mes o siempre; el conteo es local). La carpeta de música se elige con el botón de la barra superior.
 
 ## Requisitos
 
@@ -72,6 +72,7 @@ src/
   lyrics.rs    lectura de letras LRC
   queue.rs     cola, aleatorio y repetir
   groups.rs    agrupación por álbum y artista
+  stats.rs     conteo local de escuchas para la pestaña Top
   mpris.rs     controles de GNOME y teclas multimedia (MPRIS)
   state.rs     recuerda canción, posición, aleatorio y repetir
 data/          archivo .desktop e icono
@@ -81,9 +82,7 @@ data/          archivo .desktop e icono
 ## Próximos pasos
 
 - Caché JSON de la biblioteca.
-- Pestaña Top (más escuchadas, local).
 - Karaoke por palabra (enhanced LRC) a pantalla completa.
-- Conteo local de reproducciones.
 
 ## Licencia
 

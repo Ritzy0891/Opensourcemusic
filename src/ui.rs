@@ -63,11 +63,8 @@ impl Sheet {
     }
 
     fn set_open(&self, open: bool) {
-        self.0.set_transition_type(if open {
-            gtk::StackTransitionType::OverUp
-        } else {
-            gtk::StackTransitionType::UnderDown
-        });
+        // Sin animación: con dibujo por CPU, deslizar toda la ventana se
+        // trababa y dejaba ver la biblioteca detrás.
         self.0
             .set_visible_child_name(if open { "now" } else { "library" });
     }
@@ -360,6 +357,8 @@ pub fn build_window(app: &adw::Application) {
     now_header.pack_start(&close_button);
     now_header.set_title_widget(Some(&panel_tabs));
     let now_page = adw::ToolbarView::new();
+    // Fondo opaco del tema.
+    now_page.add_css_class("background");
     now_page.add_top_bar(&now_header);
     now_page.set_content(Some(&sheet_content));
 
@@ -381,8 +380,7 @@ pub fn build_window(app: &adw::Application) {
 
     toolbar.add_bottom_bar(&bar_widget);
     let pages = gtk::Stack::builder()
-        .transition_type(gtk::StackTransitionType::OverUpDown)
-        .transition_duration(250)
+        .transition_type(gtk::StackTransitionType::None)
         .build();
     pages.add_named(&toolbar, Some("library"));
     pages.add_named(&now_page, Some("now"));

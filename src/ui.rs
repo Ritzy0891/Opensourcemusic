@@ -25,11 +25,11 @@ use crate::theme::{self, Scheme};
 
 /// Tamaño lógico de las miniaturas (lista y barra) y de la carátula grande.
 const THUMB: i32 = 40;
+/// Miniaturas de las filas de la biblioteca (y tamaño de la caché).
+const ROW_THUMB: i32 = 56;
 const BIG: i32 = 720;
 /// Miniaturas de la cola (reutilizan la caché de la lista).
 const QUEUE_THUMB: i32 = 48;
-/// Ancho máximo de las listas.
-const LIST_WIDTH: i32 = 1000;
 
 const CSS: &str = "
 .cover { border-radius: 6px; }
@@ -48,7 +48,11 @@ scale.thin slider { min-width: 12px; min-height: 12px; margin: -5px; }
 .queue .cover { border-radius: 8px; }
 .queue-title { font-weight: 700; font-size: 1.1em; }
 .queue .current .queue-title, .queue-playing { color: var(--accent-color); }
-.karaoke-current { color: var(--accent-color); }
+.rank { min-width: 2em; }
+.row-title { font-size: 1.15em; font-weight: 600; }
+.row-cover { border-radius: 8px; }
+.karaoke-current { font-size: 3em; font-weight: 800; color: var(--accent-color); }
+.karaoke-side { font-size: 1.6em; opacity: 0.4; }
 .swatch { min-width: 28px; min-height: 28px; padding: 0; border-radius: 999px; box-shadow: inset 0 0 0 1px rgba(0,0,0,0.15); }
 .swatch:checked { outline: 2px solid var(--window-fg-color); outline-offset: 2px; }
 .swatch.mono { background: linear-gradient(135deg, #ffffff 50%, #1c1c1c 50%); }
@@ -173,7 +177,7 @@ pub fn build_window(app: &adw::Application) {
     list.add_css_class("navigation-sidebar");
     let scrolled = gtk::ScrolledWindow::builder()
         .hscrollbar_policy(gtk::PolicyType::Never)
-        .child(&clamped(&list))
+        .child(&list)
         .vexpand(true)
         .build();
 
@@ -211,7 +215,7 @@ pub fn build_window(app: &adw::Application) {
     groups_list.add_css_class("navigation-sidebar");
     let groups_scrolled = gtk::ScrolledWindow::builder()
         .hscrollbar_policy(gtk::PolicyType::Never)
-        .child(&clamped(&groups_list))
+        .child(&groups_list)
         .vexpand(true)
         .build();
 
@@ -239,12 +243,7 @@ pub fn build_window(app: &adw::Application) {
     top_page.append(
         &gtk::ScrolledWindow::builder()
             .hscrollbar_policy(gtk::PolicyType::Never)
-            .child(
-                &adw::Clamp::builder()
-                    .maximum_size(LIST_WIDTH)
-                    .child(&top_list)
-                    .build(),
-            )
+            .child(&top_list)
             .vexpand(true)
             .build(),
     );
@@ -794,15 +793,25 @@ impl Controls {
     }
 }
 
-/// Las listas no pasan de `LIST_WIDTH` px de ancho: en ventanas anchas el
-/// álbum y la duración quedan cerca del título. Sigue siendo una lista
-/// virtual (ClampScrollable).
-fn clamped(list: &gtk::ListView) -> adw::ClampScrollable {
-    adw::ClampScrollable::builder()
-        .maximum_size(LIST_WIDTH)
-        .tightening_threshold(LIST_WIDTH)
-        .child(list)
-        .build()
+/// Miniatura de una fila de la biblioteca.
+fn row_cover() -> gtk::Image {
+    let cover = gtk::Image::builder()
+        .pixel_size(ROW_THUMB)
+        .overflow(gtk::Overflow::Hidden)
+        .build();
+    cover.add_css_class("cover");
+    cover.add_css_class("row-cover");
+    cover
+}
+
+/// Caja de una fila de la biblioteca (canciones, álbumes, artistas, top).
+fn song_row_box() -> gtk::Box {
+    let row = gtk::Box::new(gtk::Orientation::Horizontal, 18);
+    row.set_margin_top(6);
+    row.set_margin_bottom(6);
+    row.set_margin_start(12);
+    row.set_margin_end(24);
+    row
 }
 
 fn icon_button(icon: &str, tooltip: &str) -> gtk::Button {
@@ -931,33 +940,25 @@ fn row_factory(ui: &Rc<Ui>) -> gtk::SignalListItemFactory {
     factory.connect_setup(|_, item| {
         let item = item.downcast_ref::<gtk::ListItem>().unwrap();
 
-        let cover = gtk::Image::builder()
-            .pixel_size(THUMB)
-            .overflow(gtk::Overflow::Hidden)
-            .build();
-        cover.add_css_class("cover");
+        let cover = row_cover();
         let title = ellipsized();
+        title.add_css_class("row-title");
         let artist = ellipsized();
         artist.add_css_class("dim-label");
-        artist.add_css_class("caption");
         let text = gtk::Box::new(gtk::Orientation::Vertical, 2);
         text.set_hexpand(true);
         text.set_valign(gtk::Align::Center);
         text.append(&title);
         text.append(&artist);
 
+        // Columnas proporcionales: título | álbum | duración.
         let album = ellipsized();
-        album.set_width_chars(24);
-        album.set_max_width_chars(24);
+        album.set_hexpand(true);
         album.add_css_class("dim-label");
         let duration = dim_label("");
         duration.add_css_class("numeric");
 
-        let row = gtk::Box::new(gtk::Orientation::Horizontal, 12);
-        row.set_margin_top(4);
-        row.set_margin_bottom(4);
-        row.set_margin_start(4);
-        row.set_margin_end(6);
+        let row = song_row_box();
         append_all(
             &row,
             &[
@@ -1025,7 +1026,7 @@ fn request_thumb(ui: &Rc<Ui>, path: PathBuf) {
     if !ui.thumbs_loading.borrow_mut().insert(path.clone()) {
         return;
     }
-    let size = THUMB * ui.window.scale_factor();
+    let size = ROW_THUMB * ui.window.scale_factor();
     let ui = ui.clone();
     glib::spawn_future_local(async move {
         let p = path.clone();
@@ -1786,15 +1787,11 @@ fn group_factory(ui: &Rc<Ui>) -> gtk::SignalListItemFactory {
     let factory = gtk::SignalListItemFactory::new();
     factory.connect_setup(|_, item| {
         let item = item.downcast_ref::<gtk::ListItem>().unwrap();
-        let cover = gtk::Image::builder()
-            .pixel_size(THUMB)
-            .overflow(gtk::Overflow::Hidden)
-            .build();
-        cover.add_css_class("cover");
+        let cover = row_cover();
         let title = ellipsized();
+        title.add_css_class("row-title");
         let detail = ellipsized();
         detail.add_css_class("dim-label");
-        detail.add_css_class("caption");
         let text = gtk::Box::new(gtk::Orientation::Vertical, 2);
         text.set_hexpand(true);
         text.set_valign(gtk::Align::Center);
@@ -1802,11 +1799,7 @@ fn group_factory(ui: &Rc<Ui>) -> gtk::SignalListItemFactory {
         text.append(&detail);
         let count = dim_label("");
         count.add_css_class("numeric");
-        let row = gtk::Box::new(gtk::Orientation::Horizontal, 12);
-        row.set_margin_top(4);
-        row.set_margin_bottom(4);
-        row.set_margin_start(4);
-        row.set_margin_end(6);
+        let row = song_row_box();
         append_all(
             &row,
             &[cover.upcast_ref(), text.upcast_ref(), count.upcast_ref()],
@@ -1889,26 +1882,30 @@ fn refresh_top(ui: &Rc<Ui>) {
         let rank = dim_label(&(i + 1).to_string());
         rank.add_css_class("numeric");
         rank.add_css_class("rank");
+        let cover = row_cover();
+        show_thumb(ui, &cover, track.path.clone());
         let title = ellipsized();
         title.set_label(&track.title);
+        title.add_css_class("row-title");
         let artist = ellipsized();
         artist.set_label(&track.artist);
         artist.add_css_class("dim-label");
-        artist.add_css_class("caption");
         let text = gtk::Box::new(gtk::Orientation::Vertical, 2);
         text.set_hexpand(true);
+        text.set_valign(gtk::Align::Center);
         text.append(&title);
         text.append(&artist);
         let count = dim_label(&format!("{n} {}", if *n == 1 { "vez" } else { "veces" }));
         count.add_css_class("numeric");
-        let row = gtk::Box::new(gtk::Orientation::Horizontal, 12);
-        row.set_margin_top(4);
-        row.set_margin_bottom(4);
-        row.set_margin_start(6);
-        row.set_margin_end(6);
+        let row = song_row_box();
         append_all(
             &row,
-            &[rank.upcast_ref(), text.upcast_ref(), count.upcast_ref()],
+            &[
+                rank.upcast_ref(),
+                cover.upcast_ref(),
+                text.upcast_ref(),
+                count.upcast_ref(),
+            ],
         );
         ui.top_list.append(&row);
     }

@@ -51,8 +51,9 @@ scale.thin slider { min-width: 12px; min-height: 12px; margin: -5px; }
 .rank { min-width: 2em; }
 .row-title { font-size: 1.15em; font-weight: 600; }
 .row-cover { border-radius: 8px; }
-.karaoke-current { font-size: 3em; font-weight: 800; color: var(--accent-color); }
-.karaoke-side { font-size: 1.6em; opacity: 0.4; }
+.karaoke-current { font-weight: 800; line-height: 1.1; }
+.karaoke-next { font-weight: 700; opacity: 0.85; }
+.karaoke-side { font-weight: 700; opacity: 0.4; }
 .swatch { min-width: 28px; min-height: 28px; padding: 0; border-radius: 999px; box-shadow: inset 0 0 0 1px rgba(0,0,0,0.15); }
 .swatch:checked { outline: 2px solid var(--window-fg-color); outline-offset: 2px; }
 .swatch.mono { background: linear-gradient(135deg, #ffffff 50%, #1c1c1c 50%); }

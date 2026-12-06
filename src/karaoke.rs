@@ -1,8 +1,9 @@
-//! Modo karaoke a pantalla completa: línea anterior, actual (grande) y
-//! siguiente. Si el .lrc trae tiempos por palabra, se iluminan al cantarlas.
+//! Modo karaoke a pantalla completa: línea anterior (pequeña), actual
+//! (enorme) y las dos siguientes, alineadas a la izquierda. El tamaño de letra
+//! crece con la ventana. Si el .lrc trae tiempos por palabra, se iluminan al cantarlas.
 
 use adw::prelude::*;
-use gtk::glib;
+use gtk::{glib, pango};
 
 use crate::lyrics::Line;
 
@@ -11,6 +12,7 @@ pub struct Karaoke {
     prev: gtk::Label,
     current: gtk::Label,
     next: gtk::Label,
+    next2: gtk::Label,
 }
 
 impl Karaoke {
@@ -18,23 +20,24 @@ impl Karaoke {
         let label = |class: &str| {
             let l = gtk::Label::builder()
                 .wrap(true)
-                .justify(gtk::Justification::Center)
-                .max_width_chars(40)
+                .xalign(0.0)
+                .justify(gtk::Justification::Left)
                 .build();
             l.add_css_class(class);
             l
         };
         let prev = label("karaoke-side");
         let current = label("karaoke-current");
-        let next = label("karaoke-side");
-        let lines = gtk::Box::new(gtk::Orientation::Vertical, 32);
+        let next = label("karaoke-next");
+        let next2 = label("karaoke-next");
+        let lines = gtk::Box::new(gtk::Orientation::Vertical, 24);
         lines.set_valign(gtk::Align::Center);
-        lines.set_halign(gtk::Align::Center);
-        lines.set_margin_start(48);
-        lines.set_margin_end(48);
+        lines.set_margin_start(96);
+        lines.set_margin_end(96);
         lines.append(&prev);
         lines.append(&current);
         lines.append(&next);
+        lines.append(&next2);
 
         let hint = gtk::Label::new(Some("Esc o clic para salir"));
         hint.add_css_class("dim-label");
@@ -67,6 +70,7 @@ impl Karaoke {
             prev,
             current,
             next,
+            next2,
         }
     }
 
@@ -80,11 +84,13 @@ impl Karaoke {
     }
 
     pub fn update(&self, lines: &[Line], secs: f64) {
+        self.fit_text();
         let synced = lines.iter().any(|l| l.time.is_some());
         if !synced {
             self.prev.set_label("");
             self.current.set_label("Sin letra sincronizada");
             self.next.set_label("");
+            self.next2.set_label("");
             return;
         }
         let index = lines
@@ -93,7 +99,9 @@ impl Karaoke {
         let text = |i: Option<usize>| i.and_then(|i| lines.get(i)).map_or("", |l| &l.text);
         self.prev
             .set_label(text(index.and_then(|i| i.checked_sub(1))));
-        self.next.set_label(text(Some(index.map_or(0, |i| i + 1))));
+        let after = index.map_or(0, |i| i + 1);
+        self.next.set_label(text(Some(after)));
+        self.next2.set_label(text(Some(after + 1)));
         match index.map(|i| &lines[i]) {
             Some(line) if !line.words.is_empty() => {
                 self.current.set_markup(&words_markup(line, secs))
@@ -102,6 +110,25 @@ impl Karaoke {
             None => self.current.set_label("…"),
         }
     }
+}
+
+impl Karaoke {
+    /// Tamaños de letra en proporción al ancho de la ventana.
+    fn fit_text(&self) {
+        let width = self.window.width().max(640) as f64;
+        set_size(&self.current, width / 15.0);
+        set_size(&self.next, width / 34.0);
+        set_size(&self.next2, width / 34.0);
+        set_size(&self.prev, width / 42.0);
+    }
+}
+
+fn set_size(label: &gtk::Label, px: f64) {
+    let attrs = pango::AttrList::new();
+    attrs.insert(pango::AttrSize::new_size_absolute(
+        (px * pango::SCALE as f64) as i32,
+    ));
+    label.set_attributes(Some(&attrs));
 }
 
 /// Palabras ya cantadas a opacidad completa; las que faltan, atenuadas.

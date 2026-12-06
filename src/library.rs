@@ -133,7 +133,89 @@ fn read_track(path: &Path) -> Track {
         track.disc = tag.disk().unwrap_or(0);
         track.number = tag.track().unwrap_or(0);
     }
+    tidy(&mut track);
     track
+}
+
+/// Arregla títulos de vídeos descargados: «Artista - Canción (Official
+/// Video)» → título «Canción» (y el artista, si no lo había).
+fn tidy(track: &mut Track) {
+    let cleaned = clean_title(&track.title);
+    let unknown_artist = track.artist == "Artista desconocido";
+    track.title = match cleaned.split_once(" - ") {
+        Some((left, right))
+            if unknown_artist
+                || left
+                    .trim()
+                    .eq_ignore_ascii_case(primary_artist(&track.artist)) =>
+        {
+            if unknown_artist {
+                track.artist = left.trim().to_owned();
+            }
+            right.trim().to_owned()
+        }
+        _ => cleaned,
+    };
+    if track.title.is_empty() {
+        track.title = track
+            .path
+            .file_stem()
+            .map(|s| s.to_string_lossy().into_owned())
+            .unwrap_or_default();
+    }
+}
+
+/// Primer artista de «A, B», «A feat. B» o «A ft. B».
+pub fn primary_artist(artist: &str) -> &str {
+    let lower = artist.to_lowercase();
+    let cut = [", ", " feat. ", " feat ", " ft. ", " featuring "]
+        .iter()
+        .filter_map(|sep| lower.find(sep))
+        .min()
+        .unwrap_or(artist.len());
+    // Los separadores son ASCII: el índice vale también en el original.
+    artist[..cut].trim()
+}
+
+/// Quita el número de pista inicial y añadidos como «(Official Video)».
+pub fn clean_title(title: &str) -> String {
+    const NOISE: &[&str] = &[
+        "official",
+        "video",
+        "audio",
+        "lyric",
+        "letra",
+        "visualizer",
+        "hd",
+        "4k",
+        "remaster",
+    ];
+    let mut out = String::new();
+    let mut rest = title;
+    while let Some(start) = rest.find(['(', '[']) {
+        let close = if rest[start..].starts_with('(') {
+            ')'
+        } else {
+            ']'
+        };
+        let Some(len) = rest[start..].find(close) else {
+            break;
+        };
+        let inside = rest[start + 1..start + len].to_lowercase();
+        out.push_str(&rest[..start]);
+        if !NOISE.iter().any(|n| inside.contains(n)) {
+            out.push_str(&rest[start..=start + len]);
+        }
+        rest = &rest[start + len + 1..];
+    }
+    out.push_str(rest);
+    let out = out.trim();
+    // «023 - Canción» → «Canción».
+    let out = match out.split_once(" - ") {
+        Some((n, t)) if n.trim().chars().all(|c| c.is_ascii_digit()) => t,
+        _ => out,
+    };
+    out.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
 /// Formatea segundos como m:ss.
@@ -150,5 +232,49 @@ fn release_free_memory() {
         }
         // SAFETY: malloc_trim solo libera memoria no usada del allocator.
         unsafe { malloc_trim(0) };
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn track(title: &str, artist: &str) -> Track {
+        Track {
+            path: PathBuf::from("/m/001 - x.opus"),
+            title: title.into(),
+            artist: artist.into(),
+            album: "Álbum desconocido".into(),
+            disc: 0,
+            number: 0,
+            duration_secs: 0,
+        }
+    }
+
+    #[test]
+    fn tidies_video_titles() {
+        let mut t = track("Charli xcx - B2b (official lyric video)", "Charli xcx");
+        tidy(&mut t);
+        assert_eq!((t.title.as_str(), t.artist.as_str()), ("B2b", "Charli xcx"));
+        let mut t = track("Daft Punk - One More Time", "Artista desconocido");
+        tidy(&mut t);
+        assert_eq!(
+            (t.title.as_str(), t.artist.as_str()),
+            ("One More Time", "Daft Punk")
+        );
+        // Un guion que no es «Artista - Título» se respeta.
+        let mut t = track("Part 1 - Intro", "Aphex Twin");
+        tidy(&mut t);
+        assert_eq!(t.title, "Part 1 - Intro");
+        let mut t = track("Sweet Talk (Sped Up)", "Samantha Jade");
+        tidy(&mut t);
+        assert_eq!(t.title, "Sweet Talk (Sped Up)");
+    }
+
+    #[test]
+    fn primary_artist_splits_collaborations() {
+        assert_eq!(primary_artist("TV Girl, George Clanton"), "TV Girl");
+        assert_eq!(primary_artist("Pitbull feat. Ne-Yo"), "Pitbull");
+        assert_eq!(primary_artist("Simon & Garfunkel"), "Simon & Garfunkel");
     }
 }

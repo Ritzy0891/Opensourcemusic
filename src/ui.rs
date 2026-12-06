@@ -272,22 +272,22 @@ pub fn build_window(app: &adw::Application) {
     panel_stack.set_transition_type(gtk::StackTransitionType::Crossfade);
     panel_stack.add_named(&lyrics_scroll, Some("lyrics"));
     panel_stack.add_named(&queue_scroll, Some("queue"));
-    let tabs = adw::ToggleGroup::new();
-    tabs.add_css_class("round");
-    tabs.set_halign(gtk::Align::Center);
+    let panel_tabs = adw::ToggleGroup::new();
+    panel_tabs.add_css_class("round");
+    panel_tabs.set_halign(gtk::Align::Center);
     for (name, label) in [("lyrics", "Letra"), ("queue", "Cola")] {
-        tabs.add(adw::Toggle::builder().name(name).label(label).build());
+        panel_tabs.add(adw::Toggle::builder().name(name).label(label).build());
     }
-    tabs.set_active_name(Some("lyrics"));
+    panel_tabs.set_active_name(Some("lyrics"));
     let shown_panel = panel_stack.clone();
-    tabs.connect_active_name_notify(move |t| {
+    panel_tabs.connect_active_name_notify(move |t| {
         if let Some(name) = t.active_name() {
             shown_panel.set_visible_child_name(&name);
         }
     });
     let karaoke_button = icon_button("view-fullscreen-symbolic", "Karaoke (Ctrl+K)");
     let panel_top = gtk::CenterBox::new();
-    panel_top.set_center_widget(Some(&tabs));
+    panel_top.set_center_widget(Some(&panel_tabs));
     panel_top.set_end_widget(Some(&karaoke_button));
     let panel = gtk::Box::new(gtk::Orientation::Vertical, 12);
     panel.set_hexpand(true);
@@ -426,7 +426,7 @@ pub fn build_window(app: &adw::Application) {
             Some((Kind::Playlist, _)) if !u.playlist_order.borrow().contains_key(&track.path) => {
                 return false;
             }
-            Some((kind, name)) if *kind != Kind::Playlist && kind.key(&track) != name => {
+            Some((kind, key)) if *kind != Kind::Playlist && groups::key(*kind, &track) != *key => {
                 return false;
             }
             _ => {}
@@ -1423,8 +1423,7 @@ fn show_view(ui: &Rc<Ui>) {
     let open = ui.group_filter.borrow().clone();
     ui.group_header.set_visible(open.is_some());
     match (active_kind(ui), open) {
-        (Some(_), Some((_, name))) => {
-            ui.group_title.set_label(&name);
+        (Some(_), Some(_)) => {
             ui.stack.set_visible_child_name("list");
         }
         (Some(kind), None) => {
@@ -1467,7 +1466,12 @@ fn open_group(ui: &Rc<Ui>, pos: u32) {
     ) else {
         return;
     };
-    let name = obj.borrow::<Group>().name.clone();
+    let (name, key) = {
+        let group = obj.borrow::<Group>();
+        (group.name.clone(), group.key.clone())
+    };
+    // El filtro compara claves; la cabecera muestra el nombre.
+    ui.group_title.set_label(&name);
     if kind == Kind::Playlist {
         let order = ui
             .playlists
@@ -1485,7 +1489,7 @@ fn open_group(ui: &Rc<Ui>, pos: u32) {
             .unwrap_or_default();
         ui.playlist_order.replace(order);
     }
-    ui.group_filter.replace(Some((kind, name)));
+    ui.group_filter.replace(Some((kind, key)));
     ui.filter.changed(gtk::FilterChange::Different);
     ui.sorter.changed(gtk::SorterChange::Different);
     show_view(ui);
@@ -1767,6 +1771,7 @@ fn playlist_groups(ui: &Ui, items: &[glib::BoxedAnyObject]) -> Vec<Group> {
                 .filter_map(|x| index.get(x).copied())
                 .collect();
             Some(Group {
+                key: String::new(),
                 name: p.name.clone(),
                 detail: String::new(),
                 count: present.len(),

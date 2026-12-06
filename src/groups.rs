@@ -4,7 +4,7 @@
 
 use std::collections::HashMap;
 
-use crate::library::Track;
+use crate::library::{Track, primary_artist};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Kind {
@@ -16,6 +16,8 @@ pub enum Kind {
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Group {
+    /// Clave de agrupación (minúsculas; ver [`key`]).
+    pub key: String,
     pub name: String,
     /// Álbum: su artista (o «Varios artistas»). Artista: vacío.
     pub detail: String,
@@ -24,44 +26,57 @@ pub struct Group {
     pub first: usize,
 }
 
-impl Kind {
-    pub fn key(self, track: &Track) -> &str {
-        match self {
-            Kind::Album => &track.album,
-            Kind::Artist => &track.artist,
-            Kind::Playlist => "",
-        }
+/// Clave de agrupación: sin distinguir mayúsculas; los artistas por su
+/// primer nombre («TV Girl, George Clanton» → «tv girl»); los álbumes junto a
+/// su artista, salvo el grupo de canciones sin álbum.
+pub fn key(kind: Kind, track: &Track) -> String {
+    let artist = primary_artist(&track.artist).to_lowercase();
+    match kind {
+        Kind::Artist => artist,
+        Kind::Album if track.album == UNKNOWN_ALBUM => String::new(),
+        Kind::Album => format!("{}\u{1f}{artist}", track.album.to_lowercase()),
+        Kind::Playlist => String::new(),
     }
 }
 
+const UNKNOWN_ALBUM: &str = "Álbum desconocido";
+
 pub fn build<'a>(kind: Kind, tracks: impl Iterator<Item = &'a Track>) -> Vec<Group> {
-    let mut index: HashMap<&str, usize> = HashMap::new();
+    let mut index: HashMap<String, usize> = HashMap::new();
     let mut groups: Vec<Group> = Vec::new();
     for (i, track) in tracks.enumerate() {
-        let key = kind.key(track);
-        match index.get(key) {
+        let key = key(kind, track);
+        let artist = primary_artist(&track.artist);
+        match index.get(&key) {
             Some(&g) => {
                 let group = &mut groups[g];
                 group.count += 1;
-                if kind == Kind::Album && group.detail != track.artist {
+                if kind == Kind::Album
+                    && !group.key.is_empty()
+                    && !group.detail.eq_ignore_ascii_case(artist)
+                {
                     group.detail = "Varios artistas".into();
                 }
             }
             None => {
-                index.insert(key, groups.len());
+                index.insert(key.clone(), groups.len());
+                let (name, detail) = match kind {
+                    Kind::Album if key.is_empty() => ("Sin álbum".to_owned(), String::new()),
+                    Kind::Album => (track.album.clone(), artist.to_owned()),
+                    _ => (artist.to_owned(), String::new()),
+                };
                 groups.push(Group {
-                    name: key.to_owned(),
-                    detail: match kind {
-                        Kind::Album => track.artist.clone(),
-                        _ => String::new(),
-                    },
+                    key,
+                    name,
+                    detail,
                     count: 1,
                     first: i,
                 });
             }
         }
     }
-    groups.sort_by_cached_key(|g| g.name.to_lowercase());
+    // Por nombre; «Sin álbum» al final.
+    groups.sort_by_cached_key(|g| (g.key.is_empty(), g.name.to_lowercase()));
     groups
 }
 
@@ -83,16 +98,19 @@ mod tests {
 
     #[test]
     fn groups_by_album_and_artist() {
-        let tracks = [track("B", "Uno"), track("A", "dos"), track("A", "Uno")];
+        let tracks = [
+            track("PinkPantheress", "Uno"),
+            track("Pinkpantheress", "uno"),
+            track("TV Girl, George Clanton", "French Exit"),
+            track("TV Girl", "Álbum desconocido"),
+        ];
         let albums = build(Kind::Album, tracks.iter());
-        assert_eq!(albums.len(), 2);
-        assert_eq!(albums[0].name, "dos");
-        assert_eq!(albums[1].count, 2);
-        assert_eq!(albums[1].detail, "Varios artistas");
-        assert_eq!(albums[1].first, 0);
+        let names: Vec<_> = albums.iter().map(|g| (g.name.as_str(), g.count)).collect();
+        assert_eq!(names, [("French Exit", 1), ("Uno", 2), ("Sin álbum", 1)]);
+        assert_eq!(albums[1].detail, "PinkPantheress");
 
         let artists = build(Kind::Artist, tracks.iter());
         let names: Vec<_> = artists.iter().map(|g| (g.name.as_str(), g.count)).collect();
-        assert_eq!(names, [("A", 2), ("B", 1)]);
+        assert_eq!(names, [("PinkPantheress", 2), ("TV Girl", 2)]);
     }
 }

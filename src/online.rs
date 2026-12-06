@@ -217,7 +217,7 @@ fn known<'a>(value: &'a str, unknown: &str) -> Option<&'a str> {
 /// Artista y título limpios para buscar. Si el artista es desconocido y el
 /// título es tipo «Artista - Canción (Official Video)», los separa.
 fn search_terms(track: &Track) -> (String, String) {
-    let mut title = clean_title(&track.title);
+    let mut title = crate::library::clean_title(&track.title);
     let mut artist = known(&track.artist, "Artista desconocido")
         .map(str::to_owned)
         .unwrap_or_default();
@@ -230,47 +230,6 @@ fn search_terms(track: &Track) -> (String, String) {
         }
     }
     (artist, title)
-}
-
-/// Quita el número de pista inicial y añadidos como «(Official Video)».
-fn clean_title(title: &str) -> String {
-    const NOISE: &[&str] = &[
-        "official",
-        "video",
-        "audio",
-        "lyric",
-        "letra",
-        "visualizer",
-        "hd",
-        "4k",
-        "remaster",
-    ];
-    let mut out = String::new();
-    let mut rest = title;
-    while let Some(start) = rest.find(['(', '[']) {
-        let close = if rest[start..].starts_with('(') {
-            ')'
-        } else {
-            ']'
-        };
-        let Some(len) = rest[start..].find(close) else {
-            break;
-        };
-        let inside = rest[start + 1..start + len].to_lowercase();
-        out.push_str(&rest[..start]);
-        if !NOISE.iter().any(|n| inside.contains(n)) {
-            out.push_str(&rest[start..=start + len]);
-        }
-        rest = &rest[start + len + 1..];
-    }
-    out.push_str(rest);
-    let out = out.trim();
-    // «023 - Canción» → «Canción».
-    let out = match out.split_once(" - ") {
-        Some((n, t)) if n.trim().chars().all(|c| c.is_ascii_digit()) => t,
-        _ => out,
-    };
-    out.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
 #[cfg(test)]
@@ -307,7 +266,6 @@ mod tests {
             search_terms(&t),
             ("Daft Punk".into(), "One More Time".into())
         );
-        assert_eq!(clean_title("Canción (Remix)"), "Canción (Remix)");
     }
 }
 

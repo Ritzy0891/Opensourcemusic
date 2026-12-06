@@ -25,13 +25,14 @@ use crate::theme::{self, Scheme};
 
 /// Tamaño lógico de las miniaturas (lista y barra) y de la carátula grande.
 const THUMB: i32 = 40;
-const BIG: i32 = 440;
+const BIG: i32 = 720;
 /// Ancho máximo de las listas.
 const LIST_WIDTH: i32 = 1000;
 
 const CSS: &str = "
 .cover { border-radius: 6px; }
-.big-cover { border-radius: 12px; }
+.big-cover { border-radius: 16px; background-color: alpha(currentColor, 0.06); }
+button.big-icon image { -gtk-icon-size: 20px; }
 button.big-play { min-width: 64px; min-height: 64px; }
 button.big-play image { -gtk-icon-size: 24px; }
 scale.thin trough { min-height: 3px; }
@@ -75,6 +76,8 @@ impl Sheet {
 /// Controles de reproducción. Hay dos juegos: la barra inferior y la hoja.
 struct Controls {
     cover: gtk::Image,
+    /// Carátula grande que se adapta al tamaño (solo en la página completa).
+    picture: gtk::Picture,
     title: gtk::Label,
     artist: gtk::Label,
     prev: gtk::Button,
@@ -318,13 +321,8 @@ pub fn build_window(app: &adw::Application) {
     // Panel derecho: Letra / Cola.
     let panel_stack = gtk::Stack::new();
     panel_stack.set_transition_type(gtk::StackTransitionType::Crossfade);
-    let lyrics_hint = dim_label("Letra sincronizada · toca una línea para saltar a ese momento");
-    lyrics_hint.add_css_class("caption");
-    lyrics_hint.set_xalign(0.0);
-    lyrics_hint.set_margin_start(12);
     let lyrics_page = gtk::Box::new(gtk::Orientation::Vertical, 8);
     lyrics_page.append(&lyrics_scroll);
-    lyrics_page.append(&lyrics_hint);
     panel_stack.add_named(&lyrics_page, Some("lyrics"));
     panel_stack.add_named(&queue_scroll, Some("queue"));
     let panel_tabs = adw::ToggleGroup::new();
@@ -340,16 +338,6 @@ pub fn build_window(app: &adw::Application) {
             shown_panel.set_visible_child_name(&name);
         }
     });
-    let karaoke_button = gtk::Button::builder()
-        .child(
-            &adw::ButtonContent::builder()
-                .icon_name("view-fullscreen-symbolic")
-                .label("Karaoke")
-                .build(),
-        )
-        .tooltip_text("Karaoke (Ctrl+K)")
-        .css_classes(["flat"])
-        .build();
     let panel = gtk::Box::new(gtk::Orientation::Vertical, 12);
     panel.set_hexpand(true);
     panel.append(&panel_stack);
@@ -363,13 +351,14 @@ pub fn build_window(app: &adw::Application) {
     panel.set_margin_top(12);
     panel.set_margin_bottom(12);
     let sheet_content = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+    // Mitad y mitad: carátula y controles / letra.
+    sheet_content.set_homogeneous(true);
     sheet_content.append(&full_widget);
     sheet_content.append(&panel);
     let close_button = icon_button("go-down-symbolic", "Volver a la biblioteca (Esc)");
     let now_header = adw::HeaderBar::new();
     now_header.pack_start(&close_button);
     now_header.set_title_widget(Some(&panel_tabs));
-    now_header.pack_end(&karaoke_button);
     let now_page = adw::ToolbarView::new();
     now_page.add_top_bar(&now_header);
     now_page.set_content(Some(&sheet_content));
@@ -621,8 +610,6 @@ pub fn build_window(app: &adw::Application) {
         glib::Propagation::Proceed
     });
     let u = ui.clone();
-    karaoke_button.connect_clicked(move |_| open_karaoke(&u));
-    let u = ui.clone();
     volume.connect_value_changed(move |s| set_volume(&u, s.value()));
     connect_player(&ui);
     add_shortcuts(&ui);
@@ -677,6 +664,11 @@ impl Controls {
             seek,
             position,
             duration,
+            picture: gtk::Picture::builder()
+                .can_shrink(true)
+                .content_fit(gtk::ContentFit::Cover)
+                .overflow(gtk::Overflow::Hidden)
+                .build(),
         };
         // Botón relleno con el color del tema; sin «flat», que lo dejaba
         // transparente y con el icono del mismo color que el fondo.
@@ -686,6 +678,11 @@ impl Controls {
         c.play.add_css_class("play");
         set_cover(&c.cover, None);
         c
+    }
+
+    fn show_cover(&self, texture: Option<&gdk::Texture>) {
+        set_cover(&self.cover, texture);
+        self.picture.set_paintable(texture);
     }
 
     /// Barra inferior: al pulsarla se abre la hoja.
@@ -720,17 +717,28 @@ impl Controls {
         (c, bar.upcast())
     }
 
-    /// Columna izquierda de «Reproduciendo ahora».
+    /// Columna izquierda de «Reproduciendo ahora»: la carátula crece con la
+    /// ventana (cuadrada, lo más grande que quepa) y debajo van los controles.
     fn full() -> (Self, gtk::Widget) {
         let c = Self::new(BIG);
-        c.cover.add_css_class("big-cover");
-        c.title.add_css_class("title-2");
+        c.picture.add_css_class("big-cover");
+        let frame = gtk::AspectFrame::builder()
+            .ratio(1.0)
+            .obey_child(false)
+            .xalign(0.0)
+            .vexpand(true)
+            .child(&c.picture)
+            .build();
+        c.title.add_css_class("title-1");
+        c.artist.add_css_class("title-4");
+        c.artist.set_margin_top(4);
+        c.title.set_margin_top(24);
         let times = gtk::CenterBox::new();
         times.set_start_widget(Some(&c.position));
         times.set_end_widget(Some(&c.duration));
         c.seek.add_css_class("thin");
-        c.seek.set_margin_top(12);
-        let middle = gtk::Box::new(gtk::Orientation::Horizontal, 18);
+        c.seek.set_margin_top(16);
+        let middle = gtk::Box::new(gtk::Orientation::Horizontal, 24);
         append_all(
             &middle,
             &[
@@ -745,14 +753,18 @@ impl Controls {
         buttons.set_start_widget(Some(&c.shuffle));
         buttons.set_center_widget(Some(&middle));
         buttons.set_end_widget(Some(&c.repeat));
+        for b in [&c.prev, &c.next, &c.repeat] {
+            b.add_css_class("big-icon");
+        }
+        c.shuffle.add_css_class("big-icon");
 
-        let column = gtk::Box::new(gtk::Orientation::Vertical, 2);
-        column.set_valign(gtk::Align::Center);
-        column.set_size_request(BIG, -1);
+        let column = gtk::Box::new(gtk::Orientation::Vertical, 0);
+        column.set_margin_top(24);
+        column.set_margin_bottom(32);
         append_all(
             &column,
             &[
-                c.cover.upcast_ref(),
+                frame.upcast_ref(),
                 c.title.upcast_ref(),
                 c.artist.upcast_ref(),
                 c.seek.upcast_ref(),
@@ -760,7 +772,6 @@ impl Controls {
                 buttons.upcast_ref(),
             ],
         );
-        c.cover.set_margin_bottom(20);
         (c, column.upcast())
     }
 }
@@ -889,7 +900,7 @@ fn choose_folder(ui: &Rc<Ui>) {
         for c in [&ui.bar, &ui.full] {
             c.title.set_label("");
             c.artist.set_label("");
-            set_cover(&c.cover, None);
+            c.show_cover(None);
         }
         show_lyrics(&ui, Vec::new());
         ui.thumbs.borrow_mut().clear();
@@ -1165,7 +1176,7 @@ fn load_current(ui: &Rc<Ui>, resume: Option<f64>) {
     }
     let thumb = ui.thumbs.borrow().get(&track.path).cloned().flatten();
     set_cover(&ui.bar.cover, thumb.as_ref());
-    set_cover(&ui.full.cover, None);
+    ui.full.show_cover(None);
     show_lyrics(ui, Vec::new());
     highlight_queue(ui);
     // Al retomar pasado el umbral, esa escucha ya se contó en su día.
@@ -1189,7 +1200,8 @@ fn load_current(ui: &Rc<Ui>, resume: Option<f64>) {
 
     // Carátula grande y letra, fuera del hilo de la interfaz.
     let path = track.path.clone();
-    let size = BIG * ui.window.scale_factor();
+    // Tope en píxeles reales para no gastar memoria en pantallas HiDPI.
+    let size = (BIG * ui.window.scale_factor()).min(1024);
     let ui = ui.clone();
     glib::spawn_future_local(async move {
         let p = path.clone();
@@ -1201,7 +1213,7 @@ fn load_current(ui: &Rc<Ui>, resume: Option<f64>) {
         if current_path(&ui).as_ref() != Some(&path) {
             return;
         }
-        set_cover(&ui.full.cover, cover.as_ref());
+        ui.full.show_cover(cover.as_ref());
         let need_lyrics = lines.is_empty();
         show_lyrics(&ui, lines);
 
@@ -1224,7 +1236,7 @@ fn load_current(ui: &Rc<Ui>, resume: Option<f64>) {
                 return;
             }
             if let Some(c) = online_cover {
-                set_cover(&ui.full.cover, Some(&c));
+                ui.full.show_cover(Some(&c));
                 cover = Some(c);
             }
             if let Some(text) = online_lyrics {

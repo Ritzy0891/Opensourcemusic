@@ -157,7 +157,7 @@ fn fetch(url: &str, query: &[(&str, &str)]) -> Fetch<Vec<u8>> {
         .timeout_global(Some(Duration::from_secs(10)))
         .build()
         .into();
-    for _ in 0..3 {
+    for attempt in 0..3u32 {
         if url.contains("musicbrainz.org") {
             wait_for_musicbrainz();
         }
@@ -168,8 +168,9 @@ fn fetch(url: &str, query: &[(&str, &str)]) -> Fetch<Vec<u8>> {
         match request.call() {
             Ok(mut response) => return response.body_mut().read_to_vec().map(Some).map_err(|_| ()),
             Err(ureq::Error::StatusCode(404)) => return Ok(None),
+            // Ocupado: esperamos 2 s y luego 4 s antes de rendirnos por hoy.
             Err(ureq::Error::StatusCode(429 | 503)) => {
-                std::thread::sleep(Duration::from_millis(1500))
+                std::thread::sleep(Duration::from_secs(2 << attempt))
             }
             Err(_) => return Err(()),
         }

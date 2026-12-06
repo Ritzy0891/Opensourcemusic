@@ -88,6 +88,9 @@ struct Ui {
     group_header: gtk::Box,
     group_title: gtk::Label,
     groups_store: gio::ListStore,
+    /// Grupos que pasan la búsqueda (lo que muestra la lista).
+    groups_visible: gtk::FilterListModel,
+    groups_filter: gtk::CustomFilter,
     /// De qué tipo son los grupos construidos (None: hay que rehacerlos).
     groups_kind: Cell<Option<Kind>>,
     top_period: adw::ToggleGroup,
@@ -157,8 +160,11 @@ pub fn build_window(app: &adw::Application) {
     songs_page.append(&scrolled);
 
     let groups_store = gio::ListStore::new::<glib::BoxedAnyObject>();
+    let groups_filter = gtk::CustomFilter::new(|_| true);
+    let groups_visible =
+        gtk::FilterListModel::new(Some(groups_store.clone()), Some(groups_filter.clone()));
     let groups_list = gtk::ListView::new(
-        Some(gtk::NoSelection::new(Some(groups_store.clone()))),
+        Some(gtk::NoSelection::new(Some(groups_visible.clone()))),
         None::<gtk::ListItemFactory>,
     );
     groups_list.set_single_click_activate(true);
@@ -360,6 +366,8 @@ pub fn build_window(app: &adw::Application) {
         group_header,
         group_title,
         groups_store,
+        groups_visible,
+        groups_filter: groups_filter.clone(),
         groups_kind: Cell::new(None),
         top_period: top_period.clone(),
         top_list: top_list.clone(),
@@ -390,11 +398,37 @@ pub fn build_window(app: &adw::Application) {
     let f = filter.clone();
     search_entry.connect_search_changed(move |e| {
         u.search.replace(e.text().to_lowercase());
+        // La búsqueda filtra la vista que esté a la vista.
         f.changed(gtk::FilterChange::Different);
-        // Buscar siempre muestra canciones.
-        if !e.text().is_empty() && u.stack.visible_child_name().as_deref() == Some("groups") {
-            u.tabs.set_active_name(Some("songs"));
+        u.groups_filter.changed(gtk::FilterChange::Different);
+        u.top_list.invalidate_filter();
+    });
+    let u = Rc::downgrade(&ui);
+    groups_filter.set_filter_func(move |obj| {
+        let Some(u) = u.upgrade() else { return true };
+        let query = u.search.borrow();
+        let group = obj
+            .downcast_ref::<glib::BoxedAnyObject>()
+            .unwrap()
+            .borrow::<Group>();
+        query.is_empty()
+            || group.name.to_lowercase().contains(query.as_str())
+            || group.detail.to_lowercase().contains(query.as_str())
+    });
+    let u = Rc::downgrade(&ui);
+    top_list.set_filter_func(move |row| {
+        let Some(u) = u.upgrade() else { return true };
+        let query = u.search.borrow();
+        if query.is_empty() {
+            return true;
         }
+        let items = u.top_items.borrow();
+        items.get(row.index() as usize).is_none_or(|o| {
+            let t = o.borrow::<Track>();
+            [&t.title, &t.artist, &t.album]
+                .iter()
+                .any(|f| f.to_lowercase().contains(query.as_str()))
+        })
     });
     groups_list.set_factory(Some(&group_factory(&ui)));
     let u = ui.clone();
@@ -1471,7 +1505,7 @@ fn build_groups(ui: &Ui, kind: Kind) {
 fn open_group(ui: &Rc<Ui>, pos: u32) {
     let (Some(kind), Some(obj)) = (
         active_kind(ui),
-        ui.groups_store
+        ui.groups_visible
             .item(pos)
             .and_downcast::<glib::BoxedAnyObject>(),
     ) else {

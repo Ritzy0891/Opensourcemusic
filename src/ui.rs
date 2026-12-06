@@ -90,6 +90,12 @@ struct Ui {
     top_items: RefCell<Vec<glib::BoxedAnyObject>>,
     /// Si la canción actual ya se contó como escuchada.
     counted: Cell<bool>,
+    volume: gtk::Scale,
+    volume_button: gtk::MenuButton,
+    monitors: RefCell<Vec<gio::FileMonitor>>,
+    rescan_timer: RefCell<Option<glib::SourceId>>,
+    /// Errores seguidos (para no saltar sin fin si nada se puede reproducir).
+    errors_in_row: Cell<u32>,
     /// Se crea la primera vez que se abre.
     karaoke: std::cell::OnceCell<Karaoke>,
     bar: Controls,
@@ -287,6 +293,22 @@ pub fn build_window(app: &adw::Application) {
     sheet_content.append(&full_widget);
     sheet_content.append(&panel);
 
+    // Volumen: botón con un deslizador en la barra inferior.
+    let volume = gtk::Scale::with_range(gtk::Orientation::Horizontal, 0.0, 1.0, 0.05);
+    volume.set_width_request(160);
+    volume.set_value(1.0);
+    let volume_button = gtk::MenuButton::builder()
+        .icon_name("audio-volume-high-symbolic")
+        .tooltip_text("Volumen")
+        .valign(gtk::Align::Center)
+        .css_classes(["flat"])
+        .popover(&gtk::Popover::builder().child(&volume).build())
+        .build();
+    bar_widget
+        .downcast_ref::<gtk::Box>()
+        .unwrap()
+        .append(&volume_button);
+
     let sheet = adw::BottomSheet::new();
     sheet.set_content(Some(&toolbar));
     sheet.set_sheet(Some(&sheet_content));
@@ -330,6 +352,11 @@ pub fn build_window(app: &adw::Application) {
         top_list: top_list.clone(),
         top_items: RefCell::default(),
         counted: Cell::new(false),
+        volume: volume.clone(),
+        volume_button: volume_button.clone(),
+        monitors: RefCell::default(),
+        rescan_timer: RefCell::default(),
+        errors_in_row: Cell::new(0),
         karaoke: Default::default(),
         bar,
         full,
@@ -443,6 +470,8 @@ pub fn build_window(app: &adw::Application) {
     });
     let u = ui.clone();
     karaoke_button.connect_clicked(move |_| open_karaoke(&u));
+    let u = ui.clone();
+    volume.connect_value_changed(move |s| set_volume(&u, s.value()));
     connect_player(&ui);
     add_shortcuts(&ui);
     start_mpris(&ui);
@@ -636,6 +665,7 @@ fn load_library(ui: Rc<Ui>) {
         ui.store.splice(0, ui.store.n_items(), &items);
         ui.groups_kind.set(None);
         show_view(&ui);
+        watch_folder(&ui);
         if !ui.restored.replace(true) {
             restore_state(&ui);
         }
@@ -645,6 +675,7 @@ fn load_library(ui: Rc<Ui>) {
 /// Retoma la última canción en pausa, con su posición, aleatorio y repetir.
 fn restore_state(ui: &Rc<Ui>) {
     let saved = state::load();
+    set_volume(ui, saved.volume);
     set_repeat(ui, saved.repeat);
     set_shuffle(ui, saved.shuffle);
     let Some(path) = saved.track else { return };
@@ -666,6 +697,7 @@ fn save_state(ui: &Ui) {
         position: ui.resume_at.get().unwrap_or_else(|| ui.bar.seek.value()),
         shuffle: queue.shuffle(),
         repeat: queue.repeat,
+        volume: ui.volume.value(),
     });
 }
 
@@ -862,6 +894,9 @@ fn connect_player(ui: &Rc<Ui>) {
             }
             Event::Playing(playing) => {
                 u.playing.set(playing);
+                if playing {
+                    u.errors_in_row.set(0);
+                }
                 if let Some(m) = u.mpris.borrow().as_ref() {
                     mpris::set_playing(m, playing);
                 }
@@ -877,6 +912,17 @@ fn connect_player(ui: &Rc<Ui>) {
             }
             Event::EndOfStream => next(&u, true),
             Event::SeekDone => u.seek_pending.set(None),
+            Event::Error => {
+                // Probablemente falta un códec: pasamos a la siguiente (como
+                // mucho 3 seguidas, por si ninguna se puede reproducir).
+                let n = u.errors_in_row.get() + 1;
+                u.errors_in_row.set(n);
+                if n <= 3 {
+                    next(&u, false);
+                } else {
+                    u.player.stop();
+                }
+            }
         }
     });
     ui.bus_watch.replace(Some(guard));
@@ -1218,6 +1264,12 @@ fn start_mpris(ui: &Rc<Ui>) {
             }
         });
         let w = Rc::downgrade(&ui);
+        m.connect_set_volume(move |_, level| {
+            if let Some(u) = w.upgrade() {
+                set_volume(&u, level);
+            }
+        });
+        let w = Rc::downgrade(&ui);
         m.connect_set_shuffle(move |_, on| {
             if let Some(u) = w.upgrade() {
                 set_shuffle(&u, on);
@@ -1242,6 +1294,7 @@ fn sync_mpris(ui: &Ui) {
     };
     let queue = ui.queue.borrow();
     mpris::set_shuffle(&m, queue.shuffle());
+    mpris::set_volume(&m, ui.volume.value());
     mpris::set_repeat(&m, queue.repeat);
     if let Some(obj) = queue.current() {
         mpris::set_track(&m, &obj.borrow::<Track>(), ui.track_serial.get(), None);
@@ -1566,4 +1619,71 @@ fn settings_menu() -> gtk::MenuButton {
         .tooltip_text("Opciones")
         .popover(&gtk::Popover::builder().child(&row).build())
         .build()
+}
+
+fn set_volume(ui: &Ui, level: f64) {
+    let level = level.clamp(0.0, 1.0);
+    ui.player.set_volume(level);
+    if (ui.volume.value() - level).abs() > 1e-3 {
+        ui.volume.set_value(level);
+    }
+    let icon = match level {
+        l if l <= 0.0 => "audio-volume-muted-symbolic",
+        l if l < 0.34 => "audio-volume-low-symbolic",
+        l if l < 0.67 => "audio-volume-medium-symbolic",
+        _ => "audio-volume-high-symbolic",
+    };
+    ui.volume_button.set_icon_name(icon);
+    if let Some(m) = ui.mpris.borrow().as_ref() {
+        mpris::set_volume(m, level);
+    }
+}
+
+/// Vigila la carpeta (y subcarpetas) y reescanea 2 s después del último
+/// cambio de un archivo de audio o carpeta.
+fn watch_folder(ui: &Rc<Ui>) {
+    let dir = library::music_dir();
+    let monitors: Vec<_> = library::dirs(&dir)
+        .into_iter()
+        .filter_map(|d| {
+            gio::File::for_path(d)
+                .monitor_directory(gio::FileMonitorFlags::WATCH_MOVES, gio::Cancellable::NONE)
+                .ok()
+        })
+        .collect();
+    for monitor in &monitors {
+        let w = Rc::downgrade(ui);
+        monitor.connect_changed(move |_, file, other, event| {
+            use gio::FileMonitorEvent as E;
+            if !matches!(
+                event,
+                E::Created | E::Deleted | E::MovedIn | E::MovedOut | E::Renamed
+            ) {
+                return;
+            }
+            let relevant = [Some(file), other].into_iter().flatten().any(|f| {
+                f.path().is_some_and(|p| {
+                    library::is_audio_path(&p)
+                        || p.extension().is_none()
+                        || p.extension().is_some_and(|e| e == "lrc")
+                })
+            });
+            let Some(u) = w.upgrade() else { return };
+            if !relevant {
+                return;
+            }
+            if let Some(id) = u.rescan_timer.take() {
+                id.remove();
+            }
+            let w = Rc::downgrade(&u);
+            let id = glib::timeout_add_local_once(std::time::Duration::from_secs(2), move || {
+                if let Some(u) = w.upgrade() {
+                    u.rescan_timer.replace(None);
+                    load_library(u);
+                }
+            });
+            u.rescan_timer.replace(Some(id));
+        });
+    }
+    ui.monitors.replace(monitors);
 }

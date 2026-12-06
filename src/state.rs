@@ -7,12 +7,25 @@ use gtk::glib;
 
 use crate::queue::Repeat;
 
-#[derive(Debug, Default, PartialEq)]
+#[derive(Debug, PartialEq)]
 pub struct State {
     pub track: Option<PathBuf>,
     pub position: f64,
     pub shuffle: bool,
     pub repeat: Repeat,
+    pub volume: f64,
+}
+
+impl Default for State {
+    fn default() -> Self {
+        Self {
+            track: None,
+            position: 0.0,
+            shuffle: false,
+            repeat: Repeat::Off,
+            volume: 1.0,
+        }
+    }
 }
 
 fn file() -> PathBuf {
@@ -54,8 +67,8 @@ fn serialize(state: &State) -> String {
         Repeat::One => "one",
     };
     out.push_str(&format!(
-        "position={:.1}\nshuffle={}\nrepeat={repeat}\n",
-        state.position, state.shuffle
+        "position={:.1}\nshuffle={}\nrepeat={repeat}\nvolume={:.2}\n",
+        state.position, state.shuffle, state.volume
     ));
     out
 }
@@ -70,6 +83,7 @@ fn parse(text: &str) -> State {
             "track" => state.track = Some(PathBuf::from(value)),
             "position" => state.position = value.parse().unwrap_or(0.0),
             "shuffle" => state.shuffle = value == "true",
+            "volume" => state.volume = value.parse::<f64>().unwrap_or(1.0).clamp(0.0, 1.0),
             "repeat" => {
                 state.repeat = match value {
                     "all" => Repeat::All,
@@ -94,6 +108,7 @@ mod tests {
             position: 83.4,
             shuffle: true,
             repeat: Repeat::One,
+            volume: 0.5,
         };
         assert_eq!(parse(&serialize(&state)), state);
     }

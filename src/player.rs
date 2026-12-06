@@ -3,6 +3,7 @@
 use std::path::Path;
 
 use gst::ClockTime;
+use gst::prelude::*;
 use gtk::glib;
 
 /// Eventos del reproductor que interesan a la interfaz (posiciones en segundos).
@@ -12,6 +13,8 @@ pub enum Event {
     Playing(bool),
     EndOfStream,
     SeekDone,
+    /// No se pudo reproducir (p. ej. falta un códec).
+    Error,
 }
 
 pub struct Player {
@@ -26,6 +29,13 @@ impl Player {
         let mut config = play.config();
         config.set_position_update_interval(200);
         play.set_config(config).ok();
+
+        // ReplayGain: iguala el volumen entre canciones si traen las
+        // etiquetas; si no, no hace nada. Es un elemento ligero.
+        match gst::ElementFactory::make("rgvolume").build() {
+            Ok(rg) => play.pipeline().set_property("audio-filter", &rg),
+            Err(_) => eprintln!("Sin ReplayGain (falta el elemento rgvolume)"),
+        }
 
         Self { play }
     }
@@ -48,7 +58,10 @@ impl Player {
                     }
                     Ok(M::EndOfStream(_)) => f(Event::EndOfStream),
                     Ok(M::SeekDone(_)) => f(Event::SeekDone),
-                    Ok(M::Error(m)) => eprintln!("Error de reproducción: {}", m.error()),
+                    Ok(M::Error(m)) => {
+                        eprintln!("Error de reproducción: {}", m.error());
+                        f(Event::Error)
+                    }
                     _ => {}
                 }
                 glib::ControlFlow::Continue
@@ -81,6 +94,12 @@ impl Player {
 
     pub fn pause(&self) {
         self.play.pause();
+    }
+
+    /// `level` de 0 a 1 tal como lo mueve el usuario; se aplica en escala
+    /// cúbica, que suena más natural que la lineal.
+    pub fn set_volume(&self, level: f64) {
+        self.play.set_volume(level.clamp(0.0, 1.0).powi(3));
     }
 
     pub fn stop(&self) {

@@ -5,7 +5,27 @@ use std::path::{Path, PathBuf};
 use gtk::glib;
 use lofty::prelude::*;
 
-const EXTENSIONS: &[&str] = &["flac", "opus", "mp3", "wav", "ogg", "oga"];
+/// Formatos que se listan. Que suenen depende de los códecs de GStreamer
+/// instalados (m4a/aac, wma… pueden necesitar paquetes extra).
+const EXTENSIONS: &[&str] = &[
+    "flac", "opus", "mp3", "wav", "ogg", "oga", "m4a", "aac", "alac", "wma", "aiff", "aif", "ape",
+    "wv", "mka", "spx",
+];
+
+pub fn is_audio_path(path: &Path) -> bool {
+    is_audio(path)
+}
+
+/// La carpeta y todas sus subcarpetas (para vigilar cambios).
+pub fn dirs(dir: &Path) -> Vec<PathBuf> {
+    walkdir::WalkDir::new(dir)
+        .follow_links(true)
+        .into_iter()
+        .filter_map(Result::ok)
+        .filter(|e| e.file_type().is_dir())
+        .map(|e| e.into_path())
+        .collect()
+}
 
 #[derive(Clone, Debug)]
 pub struct Track {

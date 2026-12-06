@@ -120,6 +120,10 @@ pub fn set_repeat(player: &Rc<Player>, mode: Repeat) {
     );
 }
 
+pub fn set_volume(player: &Rc<Player>, level: f64) {
+    spawn(player, move |p| async move { p.set_volume(level).await });
+}
+
 pub fn repeat_from(status: LoopStatus) -> Repeat {
     match status {
         LoopStatus::None => Repeat::Off,

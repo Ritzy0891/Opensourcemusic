@@ -245,6 +245,7 @@ mod tests {
             disc: 0,
             number: 0,
             duration_secs: 0,
+            added: 0,
         }
     }
 

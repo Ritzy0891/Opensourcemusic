@@ -38,6 +38,11 @@ pub fn record(track: &Path) {
     }
 }
 
+/// Escuchas de cada canción desde siempre.
+pub fn counts() -> HashMap<PathBuf, usize> {
+    top(None, usize::MAX).into_iter().collect()
+}
+
 /// Las más escuchadas en los últimos `days` días (todas si es `None`).
 pub fn top(days: Option<u64>, limit: usize) -> Vec<(PathBuf, usize)> {
     let text = std::fs::read_to_string(file()).unwrap_or_default();

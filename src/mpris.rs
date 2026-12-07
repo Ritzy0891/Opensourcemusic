@@ -4,8 +4,8 @@
 use std::rc::Rc;
 
 use gtk::glib;
-use mpris_server::{LoopStatus, Metadata, PlaybackStatus, Time, TrackId};
 pub use mpris_server::Player;
+use mpris_server::{LoopStatus, Metadata, PlaybackStatus, Time, TrackId};
 
 use crate::library::Track;
 use crate::queue::Repeat;

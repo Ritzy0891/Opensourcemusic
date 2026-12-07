@@ -1,0 +1,89 @@
+name: Compilar
+
+on:
+  # Las ramas de trabajo se compilan desde su PR; así no se compila dos veces.
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  linux:
+    name: Linux (Fedora)
+    runs-on: ubuntu-latest
+    container: fedora:latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Dependencias
+        run: >
+          dnf install -y --setopt=install_weak_deps=False
+          cargo rust gcc pkgconf-pkg-config
+          gtk4-devel libadwaita-devel
+          gstreamer1-devel gstreamer1-plugins-base-devel gstreamer1-plugins-bad-free-devel
+      - name: Compilar
+        run: cargo build --release --locked
+      - name: Pruebas
+        run: cargo test --release --locked
+
+  windows:
+    name: Windows
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: msys2 {0}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: msys2/setup-msys2@v2
+        with:
+          msystem: UCRT64
+          update: true
+          install: >-
+            zip
+          pacboy: >-
+            rust:p gcc:p pkgconf:p
+            gtk4:p libadwaita:p adwaita-icon-theme:p librsvg:p imagemagick:p
+            gstreamer:p gst-plugins-base:p gst-plugins-good:p gst-plugins-bad:p
+      - name: Icono
+        run: |
+          rsvg-convert -w 256 -h 256 data/io.github.ritzy0891.Opensourcemusic.svg -o windows/icon-256.png
+          magick windows/icon-256.png -define icon:auto-resize=256,128,64,48,32,16 windows/opensourcemusic.ico
+          mkdir -p target
+          windres --include-dir windows windows/icon.rc -O coff -o target/icon.res
+      - name: Compilar
+        run: |
+          export RUSTFLAGS="-C link-arg=$(cygpath -m "$PWD/target/icon.res")"
+          cargo build --release --locked
+      - name: Pruebas
+        run: cargo test --release --locked
+      - name: Empaquetar
+        run: |
+          windows/bundle.sh
+          ls dist/Opensourcemusic/lib/gstreamer-1.0
+          ls dist/Opensourcemusic/bin | wc -l
+      - name: Comprobar que arranca (sin MSYS2 en el PATH)
+        shell: pwsh
+        run: |
+          $p = Start-Process -FilePath "dist\Opensourcemusic\bin\opensourcemusic.exe" -PassThru
+          Start-Sleep -Seconds 20
+          if ($p.HasExited) { Write-Error "La app se cerró sola (código $($p.ExitCode))"; exit 1 }
+          $mb = [math]::Round((Get-Process -Id $p.Id).WorkingSet64 / 1MB)
+          Write-Host "La app sigue abierta. RAM (working set): $mb MB"
+          Stop-Process -Id $p.Id
+      - name: Instalador
+        shell: pwsh
+        run: |
+          $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+          if (-not (Test-Path $iscc)) { choco install innosetup -y --no-progress | Out-Null }
+          $version = (Select-String -Path Cargo.toml -Pattern '^version = "(.*)"').Matches[0].Groups[1].Value
+          & $iscc /Qp "/DVersion=$version" windows\installer.iss
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+          Compress-Archive -Path dist\Opensourcemusic -DestinationPath "dist\Opensourcemusic-$version-Windows-portable.zip"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Opensourcemusic-Windows-instalador
+          path: dist/*-instalador.exe
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Opensourcemusic-Windows-portable
+          path: dist/*-portable.zip

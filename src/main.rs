@@ -1,18 +1,28 @@
+// En Windows, sin ventana de consola detrás de la app.
+#![cfg_attr(windows, windows_subsystem = "windows")]
+
 mod cover_column;
 mod covers;
 mod groups;
 mod karaoke;
 mod library;
 mod lyrics;
+#[cfg(not(windows))]
 mod mpris;
 mod online;
 mod player;
 mod playlists;
 mod queue;
+#[cfg(windows)]
+mod smtc;
 mod state;
 mod stats;
 mod theme;
 mod ui;
+
+// En Windows, los controles multimedia del sistema ocupan el lugar de MPRIS.
+#[cfg(windows)]
+use smtc as mpris;
 
 use adw::prelude::*;
 use gtk::glib;
@@ -22,6 +32,8 @@ pub const APP_ID: &str = "io.github.ritzy0891.Opensourcemusic";
 fn main() -> glib::ExitCode {
     low_memory_rendering();
     few_malloc_arenas();
+    #[cfg(windows)]
+    bundled_gstreamer_plugins();
     gst::init().expect("No se pudo iniciar GStreamer");
 
     let app = adw::Application::builder().application_id(APP_ID).build();
@@ -57,6 +69,35 @@ fn low_memory_rendering() {
             if unset("GDK_DISABLE") {
                 std::env::set_var("GDK_DISABLE", "gl,vulkan");
             }
+        }
+    }
+}
+
+/// En Windows la app lleva GStreamer dentro de su carpeta (bin\ y
+/// lib\gstreamer-1.0\). Se usan solo esos plugins, no los de otra
+/// instalación de GStreamer que pudiera haber en el sistema.
+#[cfg(windows)]
+fn bundled_gstreamer_plugins() {
+    let Some(root) = std::env::current_exe()
+        .ok()
+        .and_then(|exe| Some(exe.parent()?.parent()?.to_path_buf()))
+    else {
+        return;
+    };
+    let plugins = root.join("lib").join("gstreamer-1.0");
+    if !plugins.is_dir() || std::env::var_os("GST_PLUGIN_SYSTEM_PATH").is_some() {
+        return;
+    }
+    let scanner = root
+        .join("libexec")
+        .join("gstreamer-1.0")
+        .join("gst-plugin-scanner.exe");
+    // SAFETY: se ejecuta al principio de main, antes de crear ningún hilo.
+    unsafe {
+        std::env::set_var("GST_PLUGIN_SYSTEM_PATH", &plugins);
+        std::env::set_var("GST_PLUGIN_PATH", "");
+        if scanner.is_file() {
+            std::env::set_var("GST_PLUGIN_SCANNER", &scanner);
         }
     }
 }

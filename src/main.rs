@@ -1,3 +1,4 @@
+mod cover_column;
 mod covers;
 mod groups;
 mod karaoke;

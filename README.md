@@ -68,6 +68,28 @@ cd Opensourcemusic
 Después búscalo como «Opensourcemusic» en Actividades. Para probarlo sin
 instalar, ejecuta `cargo run --release`.
 
+## Windows (experimental)
+
+> ⚠️ La versión para Windows es **experimental**: compila y arranca en las
+> pruebas automáticas, pero todavía no se ha probado en un PC real con Windows.
+> Si la pruebas, cuéntanos qué tal en un *issue*.
+
+Es la misma app, con GTK y GStreamer incluidos (no hay que instalar nada más).
+En vez de MPRIS usa los controles multimedia de Windows (teclas multimedia y
+el panel que aparece al cambiar el volumen).
+
+1. Abre [las compilaciones de `main`](https://github.com/Ritzy0891/Opensourcemusic/actions/workflows/build.yml?query=branch%3Amain)
+   y entra en la más reciente con ✅ (hace falta iniciar sesión en GitHub).
+2. En **Artifacts**, descarga **Opensourcemusic-Windows-instalador** (o
+   **-portable** si no quieres instalar) y descomprime el .zip.
+3. Ejecuta el instalador. Si aparece «Windows protegió su PC» (el instalador
+   no está firmado), pulsa **Más información → Ejecutar de todas formas**.
+   Se instala solo para tu usuario, sin permisos de administrador.
+
+Para compilarla tú mismo: instala [MSYS2](https://www.msys2.org), abre la
+consola «MSYS2 UCRT64» y sigue los pasos de `.github/workflows/build.yml`
+(`cargo build --release` y luego `windows/bundle.sh`).
+
 ## Búsqueda en internet (opcional, apagada por defecto)
 
 En el menú ☰ puedes activar «Buscar letras y carátulas en internet». Solo se
@@ -100,6 +122,9 @@ guarda en `~/.cache/opensourcemusic` para no volver a pedirlo.
 - `~/.local/share/opensourcemusic/plays`: conteo local de escuchas.
 - `~/.cache/opensourcemusic/`: letras y carátulas descargadas (si activas internet).
 
+En Windows, todo va en `%LOCALAPPDATA%\opensourcemusic\` (la caché, en la
+caché de internet de Windows).
+
 ## Estructura del código
 
 ```
@@ -117,9 +142,11 @@ src/
   playlists.rs listas .m3u/.m3u8
   stats.rs     conteo local de escuchas
   mpris.rs     controles de GNOME y teclas multimedia
+  smtc.rs      lo mismo en Windows (solo se compila allí)
   state.rs     recuerda la sesión al cerrar
   online.rs    búsqueda opcional de letras y carátulas
 data/          archivo .desktop e icono
+windows/       empaquetado e instalador de Windows
 ```
 
 ## Contribuir

@@ -36,6 +36,8 @@ pub struct Track {
     pub disc: u32,
     pub number: u32,
     pub duration_secs: u64,
+    /// Fecha de modificación del archivo (segundos Unix), para «Recientes».
+    pub added: u64,
 }
 
 /// Archivo de texto con la carpeta elegida por el usuario.
@@ -103,6 +105,11 @@ fn read_track(path: &Path) -> Track {
         .map(|s| s.to_string_lossy().into_owned())
         .unwrap_or_default();
 
+    let added = std::fs::metadata(path)
+        .and_then(|m| m.modified())
+        .ok()
+        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+        .map_or(0, |d| d.as_secs());
     let mut track = Track {
         path: path.to_owned(),
         title: fallback_title,
@@ -111,6 +118,7 @@ fn read_track(path: &Path) -> Track {
         disc: 0,
         number: 0,
         duration_secs: 0,
+        added,
     };
 
     // Sin carátulas por ahora: evita cargar imágenes en memoria al escanear.
@@ -249,6 +257,7 @@ mod tests {
             disc: 0,
             number: 0,
             duration_secs: 0,
+            added: 0,
         }
     }
 

@@ -19,6 +19,7 @@ use crate::online;
 use crate::player::{Event, Player};
 use crate::playlists::{self, Playlist};
 use crate::queue::{Queue, Repeat};
+use crate::sort;
 use crate::state::{self, State};
 use crate::stats;
 use crate::theme::{self, Scheme};
@@ -128,6 +129,10 @@ struct Ui {
     playlists: RefCell<Vec<Playlist>>,
     /// Posición de cada canción en la lista .m3u abierta (vacío si no hay).
     playlist_order: RefCell<HashMap<PathBuf, usize>>,
+    /// Orden elegido para la lista (ver `sort::MODES`).
+    sort_mode: RefCell<String>,
+    /// Escuchas por canción, solo cuando se ordena por «Más escuchadas».
+    play_counts: RefCell<HashMap<PathBuf, usize>>,
     filter: gtk::CustomFilter,
     search: RefCell<String>,
     tabs: adw::ToggleGroup,
@@ -276,6 +281,8 @@ pub fn build_window(app: &adw::Application) {
         .width_request(280)
         .valign(gtk::Align::Center)
         .build();
+    let sort_button = sort_menu();
+    header.pack_end(&sort_button);
     header.pack_end(&search_entry);
     let toolbar = adw::ToolbarView::new();
     toolbar.add_top_bar(&header);
@@ -420,6 +427,8 @@ pub fn build_window(app: &adw::Application) {
         sorter: sorter.clone(),
         playlists: RefCell::default(),
         playlist_order: RefCell::default(),
+        sort_mode: RefCell::new(sort::load()),
+        play_counts: RefCell::default(),
         filter: filter.clone(),
         search: RefCell::default(),
         tabs: tabs.clone(),
@@ -549,8 +558,20 @@ pub fn build_window(app: &adw::Application) {
             return gtk::Ordering::Equal;
         };
         let order = u.playlist_order.borrow();
+        let track = |o: &glib::Object| {
+            o.downcast_ref::<glib::BoxedAnyObject>()
+                .unwrap()
+                .borrow::<Track>()
+                .clone()
+        };
         if order.is_empty() {
-            return gtk::Ordering::Equal;
+            let mode = u.sort_mode.borrow();
+            // El escaneo ya viene por artista: no hace falta reordenar.
+            if mode.as_str() == sort::MODES[0].0 {
+                return gtk::Ordering::Equal;
+            }
+            let plays = u.play_counts.borrow();
+            return sort::compare(&mode, &track(a), &track(b), &plays).into();
         }
         let pos = |o: &glib::Object| {
             let track = o
@@ -561,6 +582,25 @@ pub fn build_window(app: &adw::Application) {
         };
         pos(a).cmp(&pos(b)).into()
     });
+    if ui.sort_mode.borrow().as_str() == "escuchadas" {
+        ui.play_counts.replace(stats::counts());
+    }
+    // Opciones del botón de ordenar.
+    let mut child = sort_button
+        .popover()
+        .and_then(|p| p.child())
+        .and_then(|b| b.first_child());
+    while let Some(w) = child {
+        if let Some(check) = w.downcast_ref::<gtk::CheckButton>() {
+            let u = Rc::downgrade(&ui);
+            check.connect_toggled(move |c| {
+                if let (true, Some(u)) = (c.is_active(), u.upgrade()) {
+                    set_sort(&u, c.widget_name().as_str());
+                }
+            });
+        }
+        child = w.next_sibling();
+    }
     search_entry.set_key_capture_widget(Some(&window));
     let u = ui.clone();
     ui.queue_list.connect_activate(move |_, pos| {
@@ -1029,6 +1069,57 @@ fn queue_song(ui: &Rc<Ui>, path: &std::path::Path, next: bool) {
         play_current(ui);
     }
     refresh_queue(ui);
+}
+
+/// Botón discreto para elegir el orden de la lista.
+fn sort_menu() -> gtk::MenuButton {
+    let list = gtk::Box::new(gtk::Orientation::Vertical, 2);
+    let title = gtk::Label::builder()
+        .label("Ordenar por")
+        .xalign(0.0)
+        .build();
+    title.add_css_class("heading");
+    title.set_margin_start(6);
+    title.set_margin_bottom(4);
+    list.append(&title);
+    let current = sort::load();
+    let mut first: Option<gtk::CheckButton> = None;
+    for &(id, label) in sort::MODES {
+        let b = gtk::CheckButton::with_label(label);
+        b.set_widget_name(id);
+        if let Some(f) = &first {
+            b.set_group(Some(f));
+        } else {
+            first = Some(b.clone());
+        }
+        b.set_active(current == id);
+        list.append(&b);
+    }
+    list.set_margin_top(6);
+    list.set_margin_bottom(6);
+    list.set_margin_start(6);
+    list.set_margin_end(6);
+    gtk::MenuButton::builder()
+        .icon_name("view-sort-descending-symbolic")
+        .tooltip_text("Ordenar")
+        .valign(gtk::Align::Center)
+        .popover(&gtk::Popover::builder().child(&list).build())
+        .build()
+}
+
+/// Cambia el orden de la lista y lo guarda.
+fn set_sort(ui: &Ui, mode: &str) {
+    if ui.sort_mode.borrow().as_str() == mode {
+        return;
+    }
+    sort::save(mode);
+    if mode == "escuchadas" {
+        ui.play_counts.replace(stats::counts());
+    } else {
+        ui.play_counts.borrow_mut().clear();
+    }
+    ui.sort_mode.replace(mode.to_owned());
+    ui.sorter.changed(gtk::SorterChange::Different);
 }
 
 fn set_label(widget: &gtk::Widget, text: &str) {

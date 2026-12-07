@@ -15,6 +15,7 @@ mod playlists;
 mod queue;
 #[cfg(windows)]
 mod smtc;
+mod sort;
 mod state;
 mod stats;
 mod theme;

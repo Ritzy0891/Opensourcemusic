@@ -39,7 +39,12 @@ fn main() -> glib::ExitCode {
 
     let app = adw::Application::builder().application_id(APP_ID).build();
     app.connect_startup(|_| gtk::Window::set_default_icon_name(APP_ID));
-    app.connect_activate(ui::build_window);
+    // Abrir la app otra vez (icono, terminal) solo trae la ventana al frente:
+    // volver a construirla duplicaba la interfaz y MPRIS.
+    app.connect_activate(|app| match app.active_window() {
+        Some(window) => window.present(),
+        None => ui::build_window(app),
+    });
     app.run()
 }
 

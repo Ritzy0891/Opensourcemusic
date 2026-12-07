@@ -34,11 +34,12 @@ const QUEUE_THUMB: i32 = 48;
 const CSS: &str = "
 .cover { border-radius: 6px; }
 .big-cover { border-radius: 16px; background-color: alpha(currentColor, 0.06); }
-button.big-icon image { -gtk-icon-size: 20px; }
-button.big-play { min-width: 64px; min-height: 64px; }
-button.big-play image { -gtk-icon-size: 24px; }
-scale.thin trough { min-height: 3px; }
-scale.thin slider { min-width: 12px; min-height: 12px; margin: -5px; }
+button.big-icon { min-width: 48px; min-height: 48px; }
+button.big-icon image { -gtk-icon-size: 26px; }
+button.big-play { min-width: 80px; min-height: 80px; }
+button.big-play image { -gtk-icon-size: 32px; }
+scale.thin trough { min-height: 6px; border-radius: 3px; }
+scale.thin slider { min-width: 18px; min-height: 18px; margin: -7px; }
 .lyrics, .lyrics > row { background: none; }
 .lyrics > row { padding: 8px 12px; border-radius: 10px; }
 .lyric { font-size: 1.7em; font-weight: 600; opacity: 0.45; transition: opacity 200ms; }
@@ -339,8 +340,8 @@ pub fn build_window(app: &adw::Application) {
 
     // «Reproduciendo ahora»: página completa (carátula y controles a la
     // izquierda, letra o cola a la derecha), como en el diseño.
-    full_widget.set_margin_start(64);
-    full_widget.set_margin_end(32);
+    full_widget.set_margin_start(48);
+    full_widget.set_margin_end(48);
     panel.set_margin_start(32);
     panel.set_margin_end(32);
     panel.set_margin_top(12);
@@ -728,23 +729,15 @@ impl Controls {
     fn full() -> (Self, gtk::Widget) {
         let c = Self::new(BIG);
         c.picture.add_css_class("big-cover");
-        let frame = gtk::AspectFrame::builder()
-            .ratio(1.0)
-            .obey_child(false)
-            .xalign(0.0)
-            .vexpand(true)
-            .child(&c.picture)
-            .build();
         c.title.add_css_class("title-1");
         c.artist.add_css_class("title-4");
         c.artist.set_margin_top(4);
-        c.title.set_margin_top(24);
         let times = gtk::CenterBox::new();
         times.set_start_widget(Some(&c.position));
         times.set_end_widget(Some(&c.duration));
         c.seek.add_css_class("thin");
         c.seek.set_margin_top(16);
-        let middle = gtk::Box::new(gtk::Orientation::Horizontal, 24);
+        let middle = gtk::Box::new(gtk::Orientation::Horizontal, 32);
         append_all(
             &middle,
             &[
@@ -764,13 +757,10 @@ impl Controls {
         }
         c.shuffle.add_css_class("big-icon");
 
-        let column = gtk::Box::new(gtk::Orientation::Vertical, 0);
-        column.set_margin_top(24);
-        column.set_margin_bottom(32);
+        let below = gtk::Box::new(gtk::Orientation::Vertical, 0);
         append_all(
-            &column,
+            &below,
             &[
-                frame.upcast_ref(),
                 c.title.upcast_ref(),
                 c.artist.upcast_ref(),
                 c.seek.upcast_ref(),
@@ -778,6 +768,9 @@ impl Controls {
                 buttons.upcast_ref(),
             ],
         );
+        let column = crate::cover_column::CoverColumn::new(&c.picture, &below);
+        column.set_margin_top(24);
+        column.set_margin_bottom(32);
         (c, column.upcast())
     }
 }

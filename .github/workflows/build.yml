@@ -1,8 +1,9 @@
 name: Compilar
 
 on:
+  # Las ramas de trabajo se compilan desde su PR; así no se compila dos veces.
   push:
-    branches: [main, "claude/**"]
+    branches: [main]
     tags: ["v*"]
   pull_request:
   workflow_dispatch:

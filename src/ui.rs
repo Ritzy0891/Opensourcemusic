@@ -111,7 +111,7 @@ struct Ui {
     restored: Cell<bool>,
     /// Posición restaurada pendiente de aplicar a la barra cuando se sepa la duración.
     resume_at: Cell<Option<f64>>,
-    mpris: RefCell<Option<Rc<mpris_server::Player>>>,
+    mpris: RefCell<Option<Rc<mpris::Player>>>,
     /// Contador para dar a cada reproducción un id de pista MPRIS distinto.
     track_serial: Cell<u64>,
     sheet: Sheet,
@@ -1589,6 +1589,7 @@ fn prev(ui: &Rc<Ui>) {
     }
 }
 
+#[cfg(not(windows))]
 fn start_mpris(ui: &Rc<Ui>) {
     let ui = ui.clone();
     glib::spawn_future_local(async move {
@@ -1652,6 +1653,52 @@ fn start_mpris(ui: &Rc<Ui>) {
         ui.mpris.replace(Some(m));
         sync_mpris(&ui);
     });
+}
+
+/// Windows: controles multimedia del sistema. Necesitan la ventana ya creada.
+#[cfg(windows)]
+fn start_mpris(ui: &Rc<Ui>) {
+    let w = Rc::downgrade(ui);
+    let start = move |window: &adw::ApplicationWindow| {
+        let Some(u) = w.upgrade() else {
+            return;
+        };
+        if u.mpris.borrow().is_some() {
+            return;
+        }
+        let w = w.clone();
+        let m = mpris::start(window.upcast_ref(), move |command| {
+            let Some(u) = w.upgrade() else {
+                return;
+            };
+            match command {
+                mpris::Command::Play => {
+                    if !u.playing.get() {
+                        toggle_play(&u)
+                    }
+                }
+                mpris::Command::Pause => u.player.pause(),
+                mpris::Command::Toggle => toggle_play(&u),
+                mpris::Command::Stop => u.player.stop(),
+                mpris::Command::Next => next(&u, false),
+                mpris::Command::Previous => prev(&u),
+                mpris::Command::SeekBy(offset) => {
+                    let secs = u.bar.seek.value() + offset;
+                    seek_to(&u, secs.clamp(0.0, u.bar.seek.adjustment().upper()));
+                }
+                mpris::Command::SetPosition(secs) => seek_to(&u, secs),
+            }
+        });
+        if let Some(m) = m {
+            u.mpris.replace(Some(m));
+            sync_mpris(&u);
+        }
+    };
+    if ui.window.is_realized() {
+        start(&ui.window);
+    } else {
+        ui.window.connect_realize(start);
+    }
 }
 
 /// Publica en MPRIS el estado actual (p. ej. la canción restaurada antes de

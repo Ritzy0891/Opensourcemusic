@@ -28,6 +28,13 @@ impl Default for State {
     }
 }
 
+#[cfg(windows)]
+fn file() -> PathBuf {
+    // %LOCALAPPDATA%\opensourcemusic\state
+    glib::user_data_dir().join("opensourcemusic").join("state")
+}
+
+#[cfg(not(windows))]
 fn file() -> PathBuf {
     // XDG_STATE_HOME o, por defecto, ~/.local/state.
     std::env::var_os("XDG_STATE_HOME")
